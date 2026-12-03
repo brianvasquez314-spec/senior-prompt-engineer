@@ -1090,6 +1090,8 @@ test('answer, propose & decide: on by default, the buttons see the agent\'s last
   const c = calls[calls.length - 1] as { system: string; prompt: string }
   expect(c.system).toMatch(/BEYOND REWRITING/)
   expect(c.system).toMatch(/NEVER decide what only the user can/)
+  expect(c.system).toMatch(/money values included/) // editable numbers are decided, real spending is not
+  expect(c.system).toMatch(/actually spending or moving real money/)
   expect(c.prompt).toMatch(/USER MESSAGE:\n\(empty\)/) // nothing typed: it drafts the reply
   expect(c.prompt).toMatch(/Should I use Postgres or SQLite\?/)
   expect(submitted).toEqual([]) // shown for review, not sent

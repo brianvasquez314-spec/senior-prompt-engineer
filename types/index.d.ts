@@ -9,7 +9,6 @@ export type Settings = {
   model: string
   effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   quiet: boolean
-  strictImprove: boolean
   collapsed: boolean
 }
 export type Draft = {

@@ -22,7 +22,7 @@ claude plugin install senior-prompt-engineer --marketplace brianvasquez314-spec/
 
 In the desktop app: click + next to the prompt box, then Plugins, Add marketplace with `brianvasquez314-spec/senior-prompt-engineer`, then Add plugin.
 
-The panel opens when a session starts. `/prompt-engineer` (or `/coach`) opens it again.
+The panel opens when a session starts. **Collapse** hides it so the chat gets the full width; a small **‹ Prompt Engineer** button above the prompt box brings it back. `/prompt-engineer` (or `/coach`) opens it again.
 
 ## How to use it
 
@@ -31,8 +31,9 @@ Type in the panel's box, then pick one:
 | Action | What happens |
 | --- | --- |
 | **Enter** | Sends exactly what you typed. No model call. |
-| **Improve and review** | Rewrites your text and shows it in the box. Nothing is sent until you press **Approve & send**. You can edit it first, add notes, send your original instead, or discard it. |
-| **Improve and send** | Rewrites your text and sends it at once. If the rewrite fails, nothing is sent. |
+| **Improve & Review** | Rewrites your text and shows it in the box. Nothing is sent until you press **Approve & send**. You can edit it first, add notes, send your original instead, or discard it. |
+| **Light Edit** | A light edit: fixes spelling, structure and order, and adds nothing. Shown in the box for your review, like Improve & Review. The playbook is not used. |
+| **Send Improved (no review)** | Rewrites your text and sends it at once. If the rewrite fails, nothing is sent. |
 | **What should I ask next?** | After Claude answers, compares the answer with your goal and drafts the follow-up: missing tasks, claims without proof, tests not shown. Runs only when you click it. |
 
 ## Settings
@@ -41,11 +42,10 @@ Type in the panel's box, then pick one:
 | --- | --- | --- |
 | Engineer | Sonnet 5.5 | The model that rewrites your prompts: Haiku 5.5, Sonnet 5.5, Opus 5.5 or Fable 5.2. |
 | Effort | medium | How hard that model thinks. Higher is slower and uses more of your plan. |
-| Knowledge | off | See "What it reads and sends" below. |
+| Knowledge | Chat text only | "Chat + KB files" also gives the rewriting model your rules and project files. See "What it reads and sends" below. |
 | Chat | quiet | Quiet hides tool rows and the short notes Claude writes between tool calls, leaving your messages and the final answers. Full shows everything. |
 | Also improve what I type in the main chat | off | On: messages typed in the normal chat box are rewritten and sent without a review. If the rewrite fails, your original is sent. |
 | Use the prompt engineer playbook | on | Adds the playbook in `skills/prompt-engineering/SKILL.md` to the rewriting model's instructions. Edit that file to change how prompts are written. |
-| Improve the text you sent (no inspiration or extra things) | off | A light edit only: spelling, structure and order. Nothing is added, and the playbook is not used. |
 | Ask Claude to wrap up when I go quiet | off | See "The wrap-up message" below. |
 
 Settings are saved and apply to every session.

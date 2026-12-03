@@ -33,8 +33,10 @@ test('the pane draws its title and every setting at phone, tablet and desktop wi
     expect((await ui.find({ type: 'Text', text: /^Senior Prompt Engineer$/ }))?.text).toBe('Senior Prompt Engineer')
     expect(await ui.find({ type: 'Text', text: /Prompt Coach/i })).toBeUndefined()
     expect(await ui.find({ key: 'sel-mode' })).toBeUndefined() // the three-way mode is gone
+    expect(await ui.find({ key: 'chk-strict' })).toBeUndefined() // the light edit is a button now
+    expect((await ui.find({ key: 'improve-light' }))?.text).toMatch(/^Light Edit$/)
     expect(await ui.find({ type: 'Text', text: /PAUSED/ })).toBeUndefined()
-    for (const k of ['sel-model', 'sel-effort', 'sel-kb', 'sel-quiet', 'chk-chat', 'chk-playbook', 'chk-strict', 'chk-autoclose']) {
+    for (const k of ['sel-model', 'sel-effort', 'sel-kb', 'sel-quiet', 'chk-chat', 'chk-playbook', 'chk-autoclose']) {
       expect(await ui.find({ key: k })).toBeDefined()
     }
     await ui.unmount()
@@ -329,7 +331,7 @@ test('the buttons sit in one row; Add as new lines only shows once an improved p
 
   for (const cols of [36, 70, 120]) {
     const ui = await $.ui.mount(PANE_AT(cols))
-    for (const k of ['improve', 'improve-send']) expect(await ui.find({ key: k })).toBeDefined()
+    for (const k of ['improve', 'improve-light', 'improve-send']) expect(await ui.find({ key: k })).toBeDefined()
     expect(await ui.find({ key: 'ask-next' })).toBeUndefined() // no final answer yet
     expect(await ui.find({ key: 'append' })).toBeUndefined() // hidden before any improvement
     await ui.unmount()
@@ -359,15 +361,16 @@ test('the buttons sit in one row; Add as new lines only shows once an improved p
   await ui.unmount()
 })
 
-test('strict improve checkbox: saved, and it switches the improve step to spelling/structure/order only', async ($, on) => {
+test('the light-edit button fixes spelling/structure/order only, shows it for review, and saves no setting', async ($, on) => {
   const systems: string[] = []
-  let stored: Record<string, unknown> | undefined
+  const submitted: string[] = []
+  const saved: unknown[] = []
   on('command.register', () => ({ value: { command: 'x' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: stored ?? { mode: 'review' } } : { value: undefined }))
+  // A value an older version saved: it must not switch the normal buttons to the light edit.
+  on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: { strictImprove: true } } : { value: undefined }))
   on('store.set', (_, e) => {
-    const x = e as { key?: string; value?: Record<string, unknown> }
-    if (x.key === 'settings') stored = x.value
+    saved.push(e)
     return { value: undefined }
   })
   on('model.complete', (_, e) => {
@@ -375,48 +378,36 @@ test('strict improve checkbox: saved, and it switches the improve step to spelli
     return { value: { isAnswered: true, text: 'FIXED', usage: {} } as never }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  // Off (default): the original senior prompt engineer instructions.
-  {
+  const run = async (key: string) => {
     const u0 = await $.ui.mount(PANE_AT(70))
     await u0.input({ key: 'improved', text: 'fix teh buton', kind: 'change' })
     await u0.unmount()
     const u1 = await $.ui.mount(PANE_AT(70))
-    await u1.press({ key: 'improve' })
+    await u1.press({ key })
     await u1.unmount()
+    for (let i = 0; i < 300; i++) await Promise.resolve()
   }
 
-  for (let i = 0; i < 300; i++) await Promise.resolve()
+  // Improve and review: the full senior prompt engineer instructions.
+  await run('improve')
   expect(systems[0]).toMatch(/senior prompt engineer/)
 
-  // The checkbox is drawn at every width, exactly one "Improve" is shown, and the box has no "improve" action.
-  for (const cols of [36, 70, 120]) {
-    const ui = await $.ui.mount(PANE_AT(cols))
-    expect((await ui.find({ key: 'chk-strict' }))).toBeDefined()
-    expect(((await ui.find({ key: 'improved' }))?.props as { submitLabel?: string }).submitLabel).not.toBe('improve')
-    await ui.unmount()
-  }
-
-  // Turn it on: saved, and the next improve uses the copy-editor rules only.
+  // The light-edit button: copy-editor rules only, shown in the box, nothing sent, nothing saved.
+  await run('improve-light')
+  expect(systems[1]).toMatch(/copy editor/)
+  expect(systems[1]).toMatch(/Do NOT add anything/)
   const ui = await $.ui.mount(PANE_AT(70))
-  await ui.press({ key: 'chk-strict' })
-  for (let i = 0; i < 100; i++) await Promise.resolve()
+  expect(((await ui.find({ key: 'improved' }))?.props as { value?: string }).value).toBe('FIXED')
+  expect(((await ui.find({ key: 'improved' }))?.props as { submitLabel?: string }).submitLabel).not.toBe('improve')
   await ui.unmount()
-  expect(stored?.strictImprove).toBe(true)
-  {
-    const u0 = await $.ui.mount(PANE_AT(70))
-    await u0.input({ key: 'improved', text: 'fix teh buton', kind: 'change' })
-    await u0.unmount()
-    const u1 = await $.ui.mount(PANE_AT(70))
-    await u1.press({ key: 'improve' })
-    await u1.unmount()
-  }
-
-  for (let i = 0; i < 300; i++) await Promise.resolve()
-  expect(systems[systems.length - 1]).toMatch(/copy editor/)
-  expect(systems[systems.length - 1]).toMatch(/Do NOT add anything/)
+  expect(submitted).toEqual([])
+  expect(saved.filter(x => JSON.stringify(x).includes('strictImprove'))).toEqual([])
 })
 
 test('the box key sends as written: no improve call, available from the start', async ($, on) => {
@@ -454,7 +445,7 @@ test('the box key sends as written: no improve call, available from the start', 
   await $.turn.complete({ answer: 'Done: all tasks.', reason: 'answer', turnId: 't1', durationMs: 1, isAborted: false } as never)
   ui = await $.ui.mount(PANE_AT(70))
   expect(await ui.find({ key: 'ask-next' })).toBeDefined()
-  expect((await ui.find({ key: 'improve' }))?.text).toMatch(/Improve and review/)
+  expect((await ui.find({ key: 'improve' }))?.text).toMatch(/Improve & Review/)
   await ui.unmount()
 })
 
@@ -475,10 +466,19 @@ test('closing self-check fires only when idle, not done, and cooling or at 50% c
   expect(shouldSelfCheck({ ...base, cacheLeftMs: 40 * 60_000, contextPct: 60, askedContext: true })).toBe(false)
 })
 
-test('Collapse hides everything but the title, the toggle and the cache line; Expand brings it back', async ($, on) => {
+test('Collapse hides the whole panel and leaves a button above the prompt; that button brings it back', async ($, on) => {
   let stored: Record<string, unknown> | undefined
+  let opens = 0
+  let closes = 0
   on('command.register', () => ({ value: { command: 'x' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', () => {
+    opens++
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', () => {
+    closes++
+    return { value: undefined } as never
+  })
   on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: stored } : { value: undefined }))
   on('store.set', (_, e) => {
     const x = e as { key?: string; value?: Record<string, unknown> }
@@ -487,18 +487,29 @@ test('Collapse hides everything but the title, the toggle and the cache line; Ex
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  let ui = await $.ui.mount(PANE_AT(36))
-  await ui.press({ key: 'collapse' })
-  await ui.unmount()
-  expect(stored?.collapsed).toBe(true) // saved: stays collapsed in every session
-  ui = await $.ui.mount(PANE_AT(36))
-  expect(await ui.find({ key: 'improved' })).toBeUndefined()
-  expect((await ui.find({ key: 'collapse' }))?.text).toMatch(/Expand/)
-  await ui.press({ key: 'collapse' })
-  await ui.unmount()
-  ui = await $.ui.mount(PANE_AT(120))
+  expect(opens).toBe(1)
+  const BAND = { plugin: 'senior-prompt-engineer', component: 'AbovePrompt', requestId: 'band', surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 } } } as never
+
+  // Shown: no button above the prompt.
+  let band = await $.ui.mount(BAND)
+  expect(await band.find({ key: 'pe-open' })).toBeUndefined()
+  await band.unmount()
+
+  const ui = await $.ui.mount(PANE_AT(70))
   expect(await ui.find({ key: 'improved' })).toBeDefined()
+  await ui.press({ key: 'collapse' })
+  for (let i = 0; i < 100; i++) await Promise.resolve()
   await ui.unmount()
+  expect(stored?.collapsed).toBe(true) // saved: stays hidden in the next session
+  expect(closes).toBe(1) // the panel itself is closed, not shortened
+
+  band = await $.ui.mount(BAND)
+  expect((await band.find({ key: 'pe-open' }))?.text).toMatch(/Prompt Engineer/)
+  await band.press({ key: 'pe-open' })
+  for (let i = 0; i < 100; i++) await Promise.resolve()
+  await band.unmount()
+  expect(stored?.collapsed).toBe(false)
+  expect(opens).toBe(2)
 })
 
 test('at 52% context with a warm cache the badge says WRAP UP, not KEEP GOING', async ($, on) => {
@@ -532,6 +543,7 @@ test('settings saved by an older version carry over: "Improved only" becomes the
   expect(migrateSettings({ mode: 'off' })).toEqual({ improveChat: false, autoClose: true })
   // Saved by this version: taken as it is, and a new install gets the defaults (wrap-up off).
   expect(migrateSettings({ improveChat: false, autoClose: false })).toEqual({ improveChat: false, autoClose: false })
+  expect(migrateSettings({ strictImprove: true, quiet: false })).toEqual({ quiet: false }) // the old checkbox value is dropped
   expect(migrateSettings(undefined)).toEqual({})
 })
 
@@ -578,7 +590,7 @@ test('main chat on: typed messages are improved, automatic notices are not', asy
   expect(seen.calls).toBe(1)
 })
 
-test('the playbook checkbox adds the shipped skill file to the instructions; the light edit never gets it', async ($, on) => {
+test('the playbook checkbox adds the shipped skill file to the instructions; the light-edit button never gets it', async ($, on) => {
   const seen = { calls: 0, systems: [] as string[] }
   chatSetup(on, () => ({ improveChat: true, usePlaybook: true }), seen)
   on('fs.read', (_, e) =>
@@ -599,11 +611,14 @@ test('the playbook checkbox adds the shipped skill file to the instructions; the
   expect(seen.systems[1]).not.toMatch(/PLAYBOOK BODY/)
 
   ui = await $.ui.mount(PANE_AT(70))
-  await ui.press({ key: 'chk-playbook' })
-  await ui.press({ key: 'chk-strict' })
+  await ui.press({ key: 'chk-playbook' }) // back on
   for (let i = 0; i < 100; i++) await Promise.resolve()
+  await ui.input({ key: 'improved', text: 'fix it', kind: 'change' })
   await ui.unmount()
-  await $.prompt.submit({ text: 'fix it' } as never)
+  ui = await $.ui.mount(PANE_AT(70))
+  await ui.press({ key: 'improve-light' })
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+  await ui.unmount()
   expect(seen.systems[2]).toMatch(/copy editor/)
   expect(seen.systems[2]).not.toMatch(/PLAYBOOK BODY/)
 })

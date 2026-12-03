@@ -23,7 +23,6 @@ const DEFAULT_SETTINGS: Settings = {
   model: 'sonnet',
   effort: 'medium',
   quiet: true,
-  strictImprove: false,
   collapsed: false,
 }
 const EMPTY: Draft = {
@@ -39,7 +38,7 @@ const EMPTY: Draft = {
 }
 
 const settings = atom({ plugin: 'senior-prompt-engineer', key: 'settings' } as const, DEFAULT_SETTINGS, {
-  shape: 'settings-4',
+  shape: 'settings-5',
 })
 // Text of the in-between notes Claude wrote next to tool calls, so the chat can hide them.
 const turnActive = atom({ plugin: 'senior-prompt-engineer', key: 'turnActive' } as const, false)
@@ -57,7 +56,8 @@ const draft = atom({ plugin: 'senior-prompt-engineer', key: 'draft' } as const, 
 // always on then, so it stays on for those who had it.
 export function migrateSettings(saved: unknown): Partial<Settings> {
   if (!saved || typeof saved !== 'object') return {}
-  const { mode, ...rest } = saved as Record<string, unknown>
+  // strictImprove was a checkbox until 0.2.2; it is a button now, so the saved value is dropped.
+  const { mode, strictImprove: _old, ...rest } = saved as Record<string, unknown>
   const out = rest as Partial<Settings>
   if (mode !== undefined) {
     if (out.improveChat === undefined) out.improveChat = mode === 'rewrite'
@@ -191,15 +191,24 @@ async function ask($: Api, task: string, base: string = COACH): Promise<string |
   }
 }
 
-async function improveFirst($: Api, text: string): Promise<string | undefined> {
-  const s = (await read($, settings)) as Settings
-  if (s.strictImprove) return ask($, `Correct this message as instructed:\n\n${text}`, STRICT)
+// isLight: the copy-editor pass (spelling, structure, order; nothing added).
+async function improveFirst($: Api, text: string, isLight = false): Promise<string | undefined> {
+  if (isLight) return ask($, `Correct this message as instructed:\n\n${text}`, STRICT)
   return ask($, `Rewrite this rough request into the best possible instruction for the executor:\n\n${text}`)
 }
 
 async function openPane($: Api) {
   try {
     await $.ui.open({ id: PANE, title: TITLE })
+  } catch {}
+}
+// Collapse hides the whole panel, so the chat takes its width back (the pane slides away to the
+// side, as the app's own side panels do). A small button above the prompt brings it back.
+async function toggleCollapsed($: Api, isCollapsed: boolean) {
+  await saveSettings($, { collapsed: isCollapsed })
+  if (!isCollapsed) return openPane($)
+  try {
+    await $.ui.close({ id: PANE })
   } catch {}
 }
 
@@ -385,12 +394,12 @@ async function improveAndSend($: Api, text: string) {
 }
 
 // "Improve": improves the box's text and shows it in the box for review. Never sends.
-async function improveOnly($: Api, text: string) {
+async function improveOnly($: Api, text: string, isLight = false) {
   if (running || !text.trim()) return
   running = true
   try {
     await update($, draft, (x): Draft => ({ ...x, status: 'thinking', message: '' }))
-    const better = await improveFirst($, text)
+    const better = await improveFirst($, text, isLight)
     editing = undefined
     await update($, draft, (x): Draft =>
       better
@@ -446,17 +455,17 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'prompt-engineer', description: 'Open the Senior Prompt Engineer panel' })
     await $.command.register({ name: 'coach', description: 'Open the Senior Prompt Engineer panel (short name)' })
-    try {
-      await openPane($)
-    } catch {}
+    let startCollapsed = false
     try {
       const saved = await $.store.get('settings')
       if (saved && typeof saved === 'object') {
         const merged = await update($, settings, (x): Settings => ({ ...(x as Settings), ...migrateSettings(saved) }))
+        startCollapsed = merged.collapsed === true
         // An older version's record is rewritten once, in today's form.
         if ('mode' in (saved as object)) await $.store.set('settings', merged)
       }
     } catch {}
+    if (!startCollapsed) await openPane($)
     try {
       $.clock.every(60_000, async () => {
         try {
@@ -498,12 +507,12 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'prompt-engineer' }, async $ => {
-    await openPane($)
+    await toggleCollapsed($, false)
     return { text: 'Senior Prompt Engineer panel opened.' }
   })
 
   on('command.run', { command: 'coach' }, async $ => {
-    await openPane($)
+    await toggleCollapsed($, false)
     return { text: 'Senior Prompt Engineer panel opened.' }
   })
 
@@ -607,6 +616,29 @@ export const register: Register = on => {
     return <Box display="none" />
   })
 
+  // The person closed the panel with its own mark: same as Collapse, so the way back is shown.
+  on('ui.close', async ($, e, next) => {
+    const r = await next(e)
+    try {
+      if (e.id === PANE && e.origin.kind === 'person') await saveSettings($, { collapsed: true })
+    } catch {}
+    return r
+  })
+
+  // While the panel is hidden: one small button above the prompt opens it again.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const s = (await read($, settings)) as Settings
+    if (!s.collapsed || e.props.hasSurvey) return next(e)
+    const { Box, Button } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="row">
+        <Button key="pe-open" variant="secondary" onPress={() => void toggleCollapsed($, false)}>
+          ‹ Prompt Engineer
+        </Button>
+      </Box>
+    )
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Input, Select } = $.ui.resolve(e)
     const s = (await read($, settings)) as Settings
@@ -620,21 +652,10 @@ export const register: Register = on => {
     const insights = await insightsLine($, Box, Text)
     const working = await read($, turnActive)
     const collapseBtn = (
-      <Button key="collapse" variant="secondary" onPress={() => void saveSettings($, { collapsed: !s.collapsed })}>
-        {s.collapsed ? 'Expand' : 'Collapse'}
+      <Button key="collapse" variant="secondary" onPress={() => void toggleCollapsed($, true)}>
+        Collapse ›
       </Button>
     )
-    if (s.collapsed) {
-      return (
-        <Box flexDirection="column" gap={1} padding={1}>
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-            <Text size="heading" weight="semibold">{TITLE}</Text>
-            {collapseBtn}
-          </Box>
-          {insights}
-        </Box>
-      )
-    }
     const words = (t: string) => (t.trim() ? t.trim().split(/\s+/).length : 0)
 
     const state =
@@ -688,8 +709,8 @@ export const register: Register = on => {
           <Box flexDirection="row" gap={3} flexWrap="wrap">
             {stat('ENGINEER', `${model.label} · ${effort}`)}
             {stat('MAIN CHAT', s.improveChat ? 'auto-improved' : 'as written')}
-            {stat('PLAYBOOK', s.strictImprove ? 'not used (light edit)' : s.usePlaybook ? 'on' : 'off')}
-            {stat('KNOWLEDGE', s.useKb ? 'on' : 'off')}
+            {stat('PLAYBOOK', s.usePlaybook ? 'on' : 'off')}
+            {stat('KNOWLEDGE', s.useKb ? 'chat + KB files' : 'chat only')}
           </Box>
           {insights}
         </Box>
@@ -749,12 +770,6 @@ export const register: Register = on => {
                 try {
                   const base = current()
                   notesText = ''
-                  // Light-edit setting: nothing may be added by a model, so the notes go in as written.
-                  if (s.strictImprove) {
-                    editing = undefined
-                    await update($, draft, (x): Draft => ({ ...x, status: 'ready', improved: `${base}\n${v.trim()}`, message: '' }))
-                    return
-                  }
                   await update($, draft, (x): Draft => ({ ...x, status: 'thinking' }))
                   const merged = await ask(
                     $,
@@ -788,7 +803,22 @@ export const register: Register = on => {
                   void improveOnly($, text)
                 }}
               >
-                {busy || running ? 'Working...' : 'Improve and review'}
+                {busy || running ? 'Working...' : 'Improve & Review'}
+              </Button>
+              <Button
+                key="improve-light"
+                variant="secondary"
+                dimColor={busy || running}
+                onPress={() => {
+                  const text = (editing ?? (hasDraft ? d.improved : '')).trim()
+                  if (busy || running || !text) {
+                    if (!text) void update($, draft, (x): Draft => ({ ...x, message: 'Nothing to improve: type a prompt first.' }))
+                    return
+                  }
+                  void improveOnly($, text, true)
+                }}
+              >
+                {busy || running ? 'Working...' : 'Light Edit'}
               </Button>
               <Button
                 key="improve-send"
@@ -803,7 +833,7 @@ export const register: Register = on => {
                   void improveAndSend($, text)
                 }}
               >
-                {busy || running ? 'Working...' : 'Improve and send'}
+                {busy || running ? 'Working...' : 'Send Improved (no review)'}
               </Button>
               {d.lastAnswer !== '' && !working && (<Button
                 key="ask-next"
@@ -885,7 +915,7 @@ export const register: Register = on => {
             label="Knowledge"
             value={s.useKb ? 'on' : 'off'}
             options={[
-              { value: 'on', label: 'Use my rules & files (CLAUDE.md · .md · .csv · skills)' },
+              { value: 'on', label: 'Chat + KB files (CLAUDE.md · .md · .csv · skills)' },
               { value: 'off', label: 'Chat text only' },
             ]}
             onSelect={v => void saveSettings($, { useKb: v === 'on' })}
@@ -902,7 +932,6 @@ export const register: Register = on => {
           />
           {check('chk-chat', s.improveChat, 'Also improve what I type in the main chat', { improveChat: !s.improveChat })}
           {check('chk-playbook', s.usePlaybook, 'Use the prompt engineer playbook', { usePlaybook: !s.usePlaybook })}
-          {check('chk-strict', s.strictImprove, 'Improve the text you sent (no inspiration or extra things)', { strictImprove: !s.strictImprove })}
           {check('chk-autoclose', s.autoClose, 'Ask Claude to wrap up when I go quiet', { autoClose: !s.autoClose })}
           <Text size="footnote" color="subtle">Effort: how hard it thinks. Higher is better, slower and uses more of your plan.</Text>
         </Box>

@@ -581,6 +581,18 @@ async function projectOf($: Api, path: string, home: string): Promise<string | u
   return undefined
 }
 
+// A folder is a project when it carries a rules file. Not every project names it CLAUDE.md,
+// and folders on an external drive often do not.
+const RULE_FILES = ['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md', 'START_HERE.md', 'RULES.md']
+async function hasRules($: Api, dir: string): Promise<boolean> {
+  for (const f of RULE_FILES) {
+    try {
+      if (await $.fs.exists(`${dir}/${f}`)) return true
+    } catch {}
+  }
+  return false
+}
+
 async function isFolder($: Api, path: string): Promise<boolean> {
   try {
     return (await $.fs.stat(path)).kind === 'dir'
@@ -594,7 +606,7 @@ async function isFolder($: Api, path: string): Promise<boolean> {
 }
 
 // Projects are found two ways, both on this machine only: folders the person has used Claude
-// Code in that carry a CLAUDE.md (Claude's own list), and folders their main ~/.claude/CLAUDE.md
+// Code in that carry a rules file (Claude's own list), and folders their main ~/.claude/CLAUDE.md
 // points to. Folders added by hand are kept.
 async function findProjects($: Api) {
   await update($, kbState, (x): KbState => ({ ...x, note: 'Looking for projects…' }))
@@ -607,7 +619,7 @@ async function findProjects($: Api) {
       if (found.length >= 40) break
       if (p === home || p === '/' || /\/(worktrees|scratch-workspaces)\//.test(p) || /\/\.claude(\/|$)/.test(p) || looksSecret(p)) continue
       try {
-        if (await $.fs.exists(`${p}/CLAUDE.md`)) found.push({ path: p, name: baseName(p) })
+        if (await hasRules($, p)) found.push({ path: p, name: baseName(p) })
       } catch {}
     }
   } catch {}
@@ -1317,18 +1329,9 @@ export const register: Register = on => {
         </Box>
 
         {/* ── Draft ──────────────────────────────── */}
-        {busy && (
-          <Box borderStyle="round" borderColor="warning" padding={1} flexDirection="column" gap={1}>
-            {label('In progress')}
-            <Text color="subtle">
-              {model.label} ({effort}) is rewriting your prompt…
-            </Text>
-          </Box>
-        )}
-
         {/* The box is always drawn: it never depends on a draft or on work in progress. */}
         {(
-          <Box flexDirection="column" gap={1} borderStyle="round" borderColor={hasDraft ? 'claude' : 'subtle'} padding={1}>
+          <Box flexDirection="column" gap={1} borderStyle="round" borderColor={busy ? 'warning' : hasDraft ? 'claude' : 'subtle'} padding={1}>
             <Box flexDirection="row" justifyContent="space-between">
               {label(!hasDraft ? 'Write a prompt' : d.kind === 'next' ? 'Suggested next step' : 'Improved prompt')}
               <Text size="caption" color="subtle" tabular>
@@ -1337,6 +1340,12 @@ export const register: Register = on => {
                   : `${words(current())} words`}
               </Text>
             </Box>
+            {/* Work in progress colours this box, where the person is looking, and adds no box above it. */}
+            {busy && (
+              <Text size="footnote" color="warning">
+                ● {model.label} ({effort}) is rewriting your prompt…
+              </Text>
+            )}
             {hasDraft && d.message !== '' && <Text size="footnote" color="warning">⚠ {d.message}</Text>}
             {!hasDraft && (
               <Text size="footnote" color="subtle">

@@ -840,10 +840,12 @@ test('Chat text only reads no file and makes no picking call; the light edit nev
 test('Find my projects: folders Claude was used in and folders the main CLAUDE.md points to; a typed folder is added and chosen', async ($, on) => {
   const seen = { picks: 0, systems: [] as string[], reads: [] as string[] }
   const stored: Record<string, unknown> = { settings: { kbProject: 'auto', usePlaybook: false } }
-  FILES['/home/me/.claude.json'] = JSON.stringify({ projects: { '/work/shop': {}, '/work/none': {}, '/home/me': {}, '/work/shop/.claude/worktrees/x': {} } })
+  FILES['/home/me/.claude.json'] = JSON.stringify({ projects: { '/work/shop': {}, '/work/none': {}, '/Volumes/usb drive/jobs': {}, '/home/me': {}, '/work/shop/.claude/worktrees/x': {} } })
   // The main rules file points into a second project, by a file deep inside it.
   FILES['/home/me/.claude/CLAUDE.md'] = 'Blog rules live in `/work/blog/posts/style guide.md`. Also see ~/.claude/skills and /work/none/x.md.'
   FILES['/work/blog/CLAUDE.md'] = '# Blog'
+  // A project on an external drive, whose rules file is not named CLAUDE.md.
+  FILES['/Volumes/usb drive/jobs/START_HERE.md'] = '# Jobs'
   kbSetup(on, seen, stored)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await openSections($)
@@ -851,7 +853,7 @@ test('Find my projects: folders Claude was used in and folders the main CLAUDE.m
   await ui.press({ key: 'kb-find' })
   for (let i = 0; i < 400; i++) await Promise.resolve()
   await ui.unmount()
-  expect(stored.kbProjects).toEqual([{ path: '/work/blog', name: 'blog' }, { path: '/work/shop', name: 'shop' }])
+  expect(stored.kbProjects).toEqual([{ path: '/work/blog', name: 'blog' }, { path: '/Volumes/usb drive/jobs', name: 'jobs' }, { path: '/work/shop', name: 'shop' }])
 
   ui = await $.ui.mount(PANE_AT(120))
   await ui.input({ key: 'kb-add', text: 'not a path', kind: 'submit' })
@@ -864,12 +866,13 @@ test('Find my projects: folders Claude was used in and folders the main CLAUDE.m
   for (let i = 0; i < 600; i++) await Promise.resolve()
   await ui.unmount()
   expect((stored.settings as { kbProject: string }).kbProject).toBe('/work/shop/docs')
-  expect((stored.kbProjects as Array<{ name: string }>).map(p => p.name)).toEqual(['blog', 'docs', 'shop'])
+  expect((stored.kbProjects as Array<{ name: string }>).map(p => p.name)).toEqual(['blog', 'docs', 'jobs', 'shop'])
   ui = await $.ui.mount(PANE_AT(120))
   expect(await ui.find({ type: 'Text', text: /docs: 3 files/ })).toBeDefined() // its two files and the main CLAUDE.md
   await ui.unmount()
   delete FILES['/home/me/.claude.json']
   delete FILES['/home/me/.claude/CLAUDE.md']
+  delete FILES['/Volumes/usb drive/jobs/START_HERE.md']
   delete FILES['/work/blog/CLAUDE.md']
 })
 

@@ -44,6 +44,9 @@ export type Draft = {
   gen: number
 }
 // An agent that is working now: a subagent or teammate, or a workflow's agent.
+// Autopilot's memory: rounds sent, whether this session handed off, the title's state mark,
+// and its last messages (to avoid repeating itself).
+export type AutoState = { rounds: number; handoff: boolean; mark: string; recent: string[] }
 export type AgentRow = { id: string; name: string; type: string; isWorkflow: boolean }
 export type AgentsLive = { rows: AgentRow[]; workflows: number }
 // One knowledge file in a project's index: path (relative to the project, or ~/... for the
@@ -69,6 +72,6 @@ export type InsightsTurn = { at: number; ttlMs: number; model: string; activeMs:
 declare module 'claude-code' {
   interface PluginState {
     'session-insights': { turn: InsightsTurn | null; tick: number }
-    'senior-prompt-engineer': { settings: Shaped<Settings>; draft: Shaped<Draft>; progress: Shaped<string[]>; turnActive: boolean; kb: Shaped<KbState>; agents: Shaped<AgentsLive>; selfCheck: { done: boolean; asked: boolean; askedContext?: boolean; lastUserAt: number } }
+    'senior-prompt-engineer': { settings: Shaped<Settings>; draft: Shaped<Draft>; progress: Shaped<string[]>; turnActive: boolean; kb: Shaped<KbState>; agents: Shaped<AgentsLive>; auto: Shaped<AutoState>; selfCheck: { done: boolean; asked: boolean; askedContext?: boolean; lastUserAt: number } }
   }
 }

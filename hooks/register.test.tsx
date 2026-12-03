@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { AUDIT, AUTO, AUTO_MAX_ROUNDS, auditBlocks, autoShouldRun, withModeLines } from './register'
+import { AUDIT, AUTO, AUTO_MAX_ROUNDS, auditBlocks, autoHold, autoShouldRun, withModeLines } from './register'
 
 // The three Settings sections start closed; most tests work the controls inside them.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1267,4 +1267,82 @@ test('a done title stops autopilot', async ($, on) => {
   await $.turn.complete({ reason: 'answer', answer: 'Finished.' } as never)
   for (let i = 0; i < 300; i++) await Promise.resolve()
   expect(sent.length).toBe(0)
+})
+
+test('autopilot holds back on its own criteria (cases from the 2026-12-03 loop)', () => {
+  const ok = { mark: '', handoff: false, agentsRunning: 0, contextPct: 20, answer: 'Built the page. Option A or B?' }
+  expect(autoHold(ok)).toBeUndefined()
+  expect(autoHold({ ...ok, mark: '\ud83d\udd04' })).toBeUndefined()
+  expect(autoHold({ ...ok, mark: '\u2705' })).toMatch(/done/)
+  expect(autoHold({ ...ok, mark: '\u23f3' })).toMatch(/paused/)
+  expect(autoHold({ ...ok, handoff: true })).toMatch(/handed off/)
+  expect(autoHold({ ...ok, contextPct: 50 })).toMatch(/50%/)
+  expect(autoHold({ ...ok, agentsRunning: 4 })).toMatch(/agents are still working/)
+  for (const a of ['Four lanes are still running; I will merge each as it reports.', 'Waiting for the lanes to finish.', 'Here is the resume prompt for the next session.', 'I closed this session at 50%.'])
+    expect(autoHold({ ...ok, answer: a })).toBeDefined()
+})
+
+// The fake session for the end-to-end autopilot checks below.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const autoSetup = (on: any, sent: string[], reply: () => string) => {
+  on('store.get', (_: unknown, e: { key?: string }) => (e.key === 'settings' ? { value: { autoMode: true } } : { value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('model.complete', () => ({ value: { isAnswered: true, text: reply() } }) as never)
+  on('turn.complete', () => ({ text: '' }))
+  on('tool.call', () => ({ result: 'ok' }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+}
+const settle = async () => {
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+}
+
+test('after a handoff (new session started), autopilot sends nothing more', async ($, on) => {
+  const sent: string[] = []
+  autoSetup(on, sent, () => 'Continue now in this same session.')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'fix the tables' } as never)
+  await $.tool.call({ tool: 'mcp__ccd_session__start_session', title: 'B2' } as never)
+  sent.length = 0
+  await $.turn.complete({ reason: 'answer', answer: 'Opened B2 to continue.' } as never)
+  await settle()
+  expect(sent.length).toBe(0)
+  // The person types again: autopilot works for the new goal.
+  await $.prompt.submit({ text: 'now do the next part' } as never)
+  sent.length = 0
+  await $.turn.complete({ reason: 'answer', answer: 'Done part one. Should I add tests?' } as never)
+  await settle()
+  expect(sent.length).toBe(1)
+})
+
+test('a paused title, NO FOLLOW-UP, and a repeated message each stop the follow-up', async ($, on) => {
+  const sent: string[] = []
+  let reply = 'Add the tests now.'
+  autoSetup(on, sent, () => reply)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'build it' } as never)
+  sent.length = 0
+  await $.turn.complete({ reason: 'answer', answer: 'Built. Tests?' } as never)
+  await settle()
+  expect(sent.length).toBe(1)
+  await $.turn.complete({ reason: 'answer', answer: 'Hmm, tests?' } as never)
+  await settle()
+  expect(sent.length).toBe(1) // same message again: not sent
+  reply = 'NO FOLLOW-UP'
+  await $.turn.complete({ reason: 'answer', answer: 'Tests added.' } as never)
+  await settle()
+  expect(sent.length).toBe(1)
+  reply = 'Something new to do.'
+  await $.tool.call({ tool: 'mcp__ccd_session_mgmt__set_session_title', title: '\u23f3 paused' } as never)
+  await $.turn.complete({ reason: 'answer', answer: 'Paused for review.' } as never)
+  await settle()
+  expect(sent.length).toBe(1)
 })

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Api, Register } from 'claude-code'
 
-import type { AgentRow, AgentsLive, Draft, InsightsTurn, KbFile, KbIndex, KbProject, KbRead, KbState, Settings } from '../types'
+import type { AgentRow, AgentsLive, AutoState, Draft, InsightsTurn, KbFile, KbIndex, KbProject, KbRead, KbState, Settings } from '../types'
 
 const PANE = 'senior-prompt-engineer'
 const TITLE = 'Senior Prompt Engineer'
@@ -1039,11 +1039,29 @@ export const AUTOPILOT = `You are driving this coding session on the user's beha
 - If the goal is done and verified but something clearly useful and in scope is left (a test, a check, a gap, an improvement directly serving the goal): propose it as the next instruction. Do not widen the scope for its own sake.
 - If what remains is only the user's (money, credentials, deleting data, production releases, irreversible steps, personal preferences): tell the executor to prepare everything else, list those under "Needs your call:", and stop. Then output ALL DONE on the next round.
 - If everything is truly done and verified and nothing useful is left: output exactly ALL DONE
-Output ONLY the message text (or ALL DONE). Keep it short and concrete.`
+- Output exactly NO FOLLOW-UP when a message from you would not move the work: the executor is waiting for agents, lanes, workflows or other sessions that will report back on their own; it has closed, handed off or opened a new session to continue; it is waiting on the user's own call; or your message would repeat or contradict one of YOUR RECENT MESSAGES. Never tell it to "continue in this session" after it handed off, and never alternate between "wait" and "don't wait".
+Output ONLY the message text (or ALL DONE, or NO FOLLOW-UP). Keep it short and concrete.`
 export const AUTOPILOT_AUDIT = `MODE: AUDIT (read-only). The executor must not change any file. Your next message steers the audit: name the parts of the project not yet inspected (security, bugs, architecture, wasted API calls or money, CSV/Markdown/config/skills consistency with the code, broken or unused references, missing dependencies, duplicated logic), and ask for findings in the format: issue, severity, file or component, impact, recommended fix, cost or performance effect. When every area is covered and a consolidated prioritized report has been given, output ALL DONE.`
-let autoRounds = 0
 let autoBusy = false
 let autoFails = 0
+// Kept in session state, not module variables, so a reload of the mod cannot reset the count.
+const EMPTY_AUTO: AutoState = { rounds: 0, handoff: false, mark: '', recent: [] }
+const autoState = atom({ plugin: 'senior-prompt-engineer', key: 'auto' } as const, EMPTY_AUTO, { shape: 'auto-1' })
+const AUTO_HANDOFF_TOOLS = ['mcp__ccd_session__start_session', 'mcp__ccd_session__hand_off_to_session', 'mcp__ccd_turn__wrap_up']
+const WAITING = /\b(wait(ing)? (for|on|until) (the |all |each |its |their |\w+ )?(lanes?|agents?|sub-?agents?|sessions?|workflows?|builders?|teammates?|reports?)|(lanes?|agents?|sessions?|workflows?|builders?) (are |is )?(still )?(running|working)|resume prompt|handoff prompt|handed (it )?off|closed? (this|the) session|session (is )?(closed|done))\b/i
+// Automode's own rule for whether to follow up at all, checked before any model call.
+// Returns why it holds back, or undefined when a follow-up may be useful.
+export function autoHold(x: { mark: string; handoff: boolean; agentsRunning: number; contextPct: number; answer: string }): string | undefined {
+  if (x.mark === '\u2705') return 'the session is marked done'
+  if (x.mark === '\u23f3') return 'the session is paused or handed off'
+  if (x.mark === '\u26a0\ufe0f' || x.mark === '\u26a0') return 'the session is marked blocked'
+  if (x.handoff) return 'this session handed off or wrapped up; the new session continues the work'
+  if (x.contextPct >= 50) return 'context is past 50%; the session should close, not take more work'
+  if (x.agentsRunning > 0) return 'agents are still working; their reports wake Claude, no nudge needed'
+  if (WAITING.test(x.answer.slice(-1500))) return 'Claude is waiting on other work or closing; nothing to answer'
+  return undefined
+}
+const normAuto = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 300)
 export function autoShouldRun(x: { autoMode: boolean; auditMode: boolean; isMain: boolean; reason: string; answer: string; done: boolean; rounds: number; busy: boolean }): boolean {
   return (x.autoMode || x.auditMode) && x.isMain && x.reason === 'answer' && !!x.answer.trim() && !x.done && x.rounds < AUTO_MAX_ROUNDS && !x.busy
 }
@@ -1052,10 +1070,23 @@ async function autopilot($: Api, answer: string) {
   try {
     const s = (await read($, settings)) as Settings
     const d = await read($, draft)
+    const st = await read($, autoState)
+    let pct = 0
+    try {
+      pct = (await $.session.usage()).context?.percent ?? 0
+    } catch {}
+    const live = await read($, agentsLive)
+    const hold = autoHold({ mark: st.mark, handoff: st.handoff, agentsRunning: live.rows.length + live.workflows, contextPct: pct, answer })
+    if (hold) {
+      await update($, draft, (x): Draft => ({ ...x, message: `Autopilot is holding: ${hold}.` }))
+      return
+    }
+    let autoRounds = st.rounds
     const goal = d.goal || '(no goal recorded: infer it from the answer)'
     const mode = s.auditMode ? `\n\n${AUTOPILOT_AUDIT}` : ''
     $.ui.status(`Autopilot: thinking (round ${autoRounds + 1}/${AUTO_MAX_ROUNDS})…`)
-    const text = await ask($, `${AUTOPILOT}${mode}\n\nORIGINAL GOAL:\n${goal}\n\nEXECUTOR'S LAST ANSWER:\n${answer.slice(-20000)}`, COACH, `${goal}\n${answer.slice(-3000)}`, ADVISOR)
+    const recent = st.recent.length ? `\n\nYOUR RECENT MESSAGES (oldest first):\n${st.recent.map((r, i) => `${i + 1}. ${r}`).join('\n')}` : ''
+    const text = await ask($, `${AUTOPILOT}${mode}${recent}\n\nORIGINAL GOAL:\n${goal}\n\nEXECUTOR'S LAST ANSWER:\n${answer.slice(-20000)}`, COACH, `${goal}\n${answer.slice(-3000)}`, ADVISOR)
     $.ui.status(undefined)
     if (!text) {
       autoFails++
@@ -1069,10 +1100,16 @@ async function autopilot($: Api, answer: string) {
     if (/^\s*ALL DONE\s*$/.test(text)) {
       await update($, draft, (x): Draft => ({ ...x, message: `Autopilot: all done after ${autoRounds} round(s) ✅` }))
       $.ui.toast('Autopilot: the goal looks done. Review the work when you are back.')
-      autoRounds = AUTO_MAX_ROUNDS
+      await update($, autoState, x => ({ ...x, rounds: AUTO_MAX_ROUNDS }))
+      return
+    }
+    // The coach's own judgement, or a message it already sent: no follow-up this time.
+    if (/^\s*NO FOLLOW-?UP\s*$/i.test(text) || st.recent.some(r => normAuto(r) === normAuto(text))) {
+      await update($, draft, (x): Draft => ({ ...x, message: 'Autopilot: no follow-up needed right now.' }))
       return
     }
     autoRounds++
+    await update($, autoState, x => ({ ...x, rounds: autoRounds, recent: [...x.recent, text.slice(0, 600)].slice(-3) }))
     await update($, draft, (x): Draft => ({ ...x, message: `Autopilot round ${autoRounds}/${AUTO_MAX_ROUNDS} sent.` }))
     const label = s.auditMode ? (s.autoMode ? 'Audit + Automode' : 'Audit mode') : 'Automode'
     await $.prompt.submit({ text: `${AUTO_TAG} (${label}), round ${autoRounds}/${AUTO_MAX_ROUNDS}, not typed by the user]\n${withModeLines(s, text)}` })
@@ -1182,7 +1219,14 @@ export const register: Register = on => {
       } catch {}
       return { deny: `Senior Prompt Engineer: Audit mode is on (read-only), so this was refused: ${why}. Report the change as a recommendation instead. The person can turn Audit mode off in the panel's Settings > Checkboxes.` }
     }
-    return next(e)
+    const r = await next(e)
+    try {
+      const ev = e as unknown as { tool: string; agentId?: string }
+      if (!ev.agentId && AUTO_HANDOFF_TOOLS.includes(ev.tool) && !(r as { deny?: string }).deny) {
+        await update($, autoState, x => ({ ...x, handoff: true }))
+      }
+    } catch {}
+    return r
   }).catch(($, e, next) => next(e))
 
   // A title starting with the done mark means the session is done; any other title means it is not.
@@ -1193,6 +1237,8 @@ export const register: Register = on => {
       const ev = e as unknown as { title?: unknown; input?: { title?: unknown } }
       const title = String(ev.title ?? ev.input?.title ?? '')
       await update($, selfCheck, x => ({ ...x, done: /^\s*\u2705/.test(title) }))
+      const mark = (/^\s*(\u2705|\u23f3|\u26a0\ufe0f?|\ud83d\udd04)/.exec(title) ?? [])[1] ?? ''
+      await update($, autoState, x => ({ ...x, mark }))
     } catch {}
     return r
   }).catch(($, e, next) => next(e))
@@ -1252,7 +1298,7 @@ export const register: Register = on => {
       if (typed && !e.isMeta && !e.command && text.trim() && !looksAutomated(e.text)) {
         text = withModeLines(s, text)
         // A person's message is the goal autopilot works toward, and restarts its count.
-        autoRounds = 0
+        await update($, autoState, () => EMPTY_AUTO)
         autoFails = 0
         if (s.autoMode || s.auditMode) await update($, draft, (x): Draft => ({ ...x, goal: e.text }))
       }
@@ -1296,7 +1342,8 @@ export const register: Register = on => {
       const s = (await read($, settings)) as Settings
       const sc = await read($, selfCheck)
       const answer = e.reason === 'answer' ? e.answer : ''
-      if (autoShouldRun({ autoMode: s.autoMode, auditMode: s.auditMode, isMain: !e.agentId, reason: e.reason, answer, done: sc.done, rounds: autoRounds, busy: autoBusy || autoFails >= 2 })) {
+      const st = await read($, autoState)
+      if (autoShouldRun({ autoMode: s.autoMode, auditMode: s.auditMode, isMain: !e.agentId, reason: e.reason, answer, done: sc.done, rounds: st.rounds, busy: autoBusy || autoFails >= 2 })) {
         void autopilot($, answer)
       }
     } catch {}
@@ -1425,7 +1472,7 @@ export const register: Register = on => {
           void saveSettings($, { [field]: !isOn } as Partial<Settings>).then(async () => {
             $.ui.toast(`${text.replace(/^Enable /, '')}: ${isOn ? 'off' : field === 'auditMode' ? 'on (read-only, runs on its own)' : 'on (runs on its own until done)'}`)
             // Turned on while Claude is idle with an answer on screen: start driving now.
-            autoRounds = 0
+            await update($, autoState, x => ({ ...x, rounds: 0, recent: [] }))
             autoFails = 0
             const d = await read($, draft)
             if (!isOn && d.lastAnswer && !(await read($, turnActive)) && !autoBusy) void autopilot($, d.lastAnswer)

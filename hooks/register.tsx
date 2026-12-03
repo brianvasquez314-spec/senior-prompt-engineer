@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Api, Register } from 'claude-code'
 
-import type { Draft, InsightsTurn, Settings } from '../types'
+import type { Draft, InsightsTurn, KbFile, KbIndex, KbProject, KbRead, KbState, Settings } from '../types'
 
 const PANE = 'senior-prompt-engineer'
 const TITLE = 'Senior Prompt Engineer'
@@ -19,7 +19,7 @@ const DEFAULT_SETTINGS: Settings = {
   improveChat: false,
   usePlaybook: true,
   autoClose: false,
-  useKb: false,
+  kbProject: 'none',
   model: 'sonnet',
   effort: 'medium',
   quiet: true,
@@ -38,7 +38,7 @@ const EMPTY: Draft = {
 }
 
 const settings = atom({ plugin: 'senior-prompt-engineer', key: 'settings' } as const, DEFAULT_SETTINGS, {
-  shape: 'settings-5',
+  shape: 'settings-6',
 })
 // Text of the in-between notes Claude wrote next to tool calls, so the chat can hide them.
 const turnActive = atom({ plugin: 'senior-prompt-engineer', key: 'turnActive' } as const, false)
@@ -57,8 +57,10 @@ const draft = atom({ plugin: 'senior-prompt-engineer', key: 'draft' } as const, 
 export function migrateSettings(saved: unknown): Partial<Settings> {
   if (!saved || typeof saved !== 'object') return {}
   // strictImprove was a checkbox until 0.2.2; it is a button now, so the saved value is dropped.
-  const { mode, strictImprove: _old, ...rest } = saved as Record<string, unknown>
+  // useKb was an on/off switch until 0.2.6: on reads the session's folder, as "Automatic" does now.
+  const { mode, strictImprove: _old, useKb, ...rest } = saved as Record<string, unknown>
   const out = rest as Partial<Settings>
+  if (out.kbProject === undefined && useKb !== undefined) out.kbProject = useKb === true ? 'auto' : 'none'
   if (mode !== undefined) {
     if (out.improveChat === undefined) out.improveChat = mode === 'rewrite'
     if (out.autoClose === undefined) out.autoClose = true
@@ -95,6 +97,7 @@ Draft the NEXT instruction for the executor:
 - Ask for proof (file + line, or command output) on anything claimed done without proof.
 - Name every task from the original goal that the answer does not mention, and ask to finish it or explain the blocker.
 - Ask for build/tests if not shown. Point out real UX or engineering gaps you notice.
+- If project knowledge is provided, check the answer against it: ask about every rule or recorded decision the answer ignores or contradicts, naming the file it comes from.
 - If everything is truly done and verified, output exactly: ALL DONE
 Output ONLY the next prompt text (or ALL DONE).`
 
@@ -104,48 +107,6 @@ Output ONLY the next prompt text (or ALL DONE).`
 let editing: string | undefined
 // Why the last coach call failed, shown in the panel.
 let lastError = ''
-
-async function knowledge($: Api): Promise<string> {
-  const parts: string[] = []
-  let budget = 40000
-  const add = (label: string, text: string) => {
-    if (budget <= 0) return
-    const cut = text.slice(0, Math.min(8000, budget))
-    budget -= cut.length
-    parts.push(`--- ${label} ---\n${cut}`)
-  }
-  try {
-    const files: Array<[string, string]> = []
-    const home = String((await $.env.get('HOME')) ?? '')
-    const cwd = await $.session.cwd()
-    if (home) files.push([`${home}/.claude/CLAUDE.md`, 'Global rules (CLAUDE.md)'])
-    files.push([`${cwd}/CLAUDE.md`, 'Project rules (CLAUDE.md)'])
-    try {
-      for (const f of await $.fs.list(cwd)) {
-        if (f.kind === 'file' && /\.(md|csv)$/i.test(f.name) && f.name !== 'CLAUDE.md') {
-          files.push([`${cwd}/${f.name}`, f.name])
-        }
-      }
-    } catch {}
-    for (const [path, label] of files) {
-      try {
-        if (await $.fs.exists(path)) {
-          const t = await $.fs.read(path)
-          if (typeof t === 'string') add(label, t)
-        }
-      } catch {}
-    }
-    const skills: string[] = []
-    for (const dir of [home ? `${home}/.claude/skills` : '', `${cwd}/.claude/skills`]) {
-      if (!dir) continue
-      try {
-        for (const s of await $.fs.list(dir)) if (s.kind !== 'file') skills.push(s.name)
-      } catch {}
-    }
-    if (skills.length) add('Skills available to the executor', skills.join(', '))
-  } catch {}
-  return parts.join('\n\n')
-}
 
 // The playbook: the skill file this mod ships (skills/prompt-engineering/SKILL.md). People edit
 // that file to change how prompts are written, with no code. Read once per load.
@@ -163,14 +124,17 @@ async function playbook($: Api): Promise<string> {
 }
 
 // Never throws: a failure comes back as undefined.
-async function ask($: Api, task: string, base: string = COACH): Promise<string | undefined> {
+// query: the text the project's knowledge is picked for; without it no knowledge is read.
+async function ask($: Api, task: string, base: string = COACH, query = ''): Promise<string | undefined> {
   try {
     const s = (await read($, settings)) as Settings
-    const kb = s.useKb ? await knowledge($) : ''
+    const kb = base === COACH && query && s.kbProject !== 'none' ? await knowledge($, query) : ''
     // The copy-editor (strict) step never gets the playbook: it must add nothing.
     const pb = base === COACH && s.usePlaybook ? await playbook($) : ''
     const withPb = pb ? `${base}\n\nPLAYBOOK (how to write the prompt):\n${pb}` : base
-    const system = kb ? `${withPb}\n\nUSER RULES AND KNOWLEDGE BASE:\n${kb}` : withPb
+    const system = kb
+      ? `${withPb}\n\nPROJECT KNOWLEDGE (the parts of the user's rules and files that bear on this request; follow them, and name the rule or file when you rely on one):\n${kb}`
+      : withPb
     const r = await $.model.complete({
       model: MODELS[s.model]?.id ?? s.model,
       system,
@@ -194,7 +158,7 @@ async function ask($: Api, task: string, base: string = COACH): Promise<string |
 // isLight: the copy-editor pass (spelling, structure, order; nothing added).
 async function improveFirst($: Api, text: string, isLight = false): Promise<string | undefined> {
   if (isLight) return ask($, `Correct this message as instructed:\n\n${text}`, STRICT)
-  return ask($, `Rewrite this rough request into the best possible instruction for the executor:\n\n${text}`)
+  return ask($, `Rewrite this rough request into the best possible instruction for the executor:\n\n${text}`, COACH, text)
 }
 
 async function openPane($: Api) {
@@ -216,6 +180,483 @@ async function saveSettings($: Api, patch: Partial<Settings>) {
   const next = await update($, settings, (x): Settings => ({ ...(x as Settings), ...patch }))
   await $.store.set('settings', next)
 }
+
+// ── Knowledge base: projects, a file index, and what each prompt needs from it ──
+// A project is a folder. "Scan" lists its .md and .csv files (subfolders too) and its skills, and
+// keeps a small index of them: path, size and headings or column names. Nothing leaves the machine
+// then. For each prompt the coach is shown that index and names the files that apply; only the
+// matching sections (md) or rows (csv) of those files go into its instructions.
+const KB_SKIP_DIRS = new Set([
+  'node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target', 'venv', '__pycache__',
+  'worktrees', 'tmp', 'temp', 'logs', 'cache',
+])
+const KB_MAX_FILES = 400
+const KB_MAX_DEPTH = 6
+const KB_HEAD_BYTES = 3000
+const KB_SEND_BUDGET = 40000 // characters of files per prompt
+const KB_FILE_BUDGET = 9000 // characters of one file per prompt
+const KB_ALL_UNDER = 30000 // a knowledge base this small is sent whole, with no picking step
+const KB_STALE_MS = 24 * 60 * 60_000
+
+const EMPTY_KB: KbState = { projects: [], info: null, read: [], pins: [], skips: [], busy: '' }
+const kbState = atom({ plugin: 'senior-prompt-engineer', key: 'kb' } as const, EMPTY_KB, { shape: 'kb-1' })
+
+const baseName = (p: string) => p.replace(/\/+$/, '').split('/').pop() || p
+const storeKey = (kind: string, root: string) => `${kind}:${root.replace(/[^A-Za-z0-9]+/g, '_').slice(-90)}:${root.length}`
+const kchars = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
+// The headings of a markdown file, the description of a skill, or the columns of a csv: what the
+// index says about a file so the coach can tell whether a prompt needs it.
+export function headingsOf(kind: KbFile['k'], name: string, head: string): string[] {
+  if (kind === 'csv') {
+    const first = head.split(/\r?\n/)[0] ?? ''
+    return first.split(/[,;\t]/).map(c => c.replace(/^"|"$/g, '').trim().slice(0, 30)).filter(Boolean).slice(0, 14)
+  }
+  const out: string[] = []
+  if (/SKILL\.md$/i.test(name)) {
+    const d = /^description:\s*(.+)$/m.exec(head)
+    if (d?.[1]) out.push(d[1].trim().slice(0, 160))
+  }
+  for (const m of head.matchAll(/^#{1,3}\s+(.+)$/gm)) {
+    if (out.length >= 8) break
+    out.push((m[1] ?? '').trim().slice(0, 60))
+  }
+  return out
+}
+
+const STOP = new Set('this that with from have will your what when then than them they into also only make made must should would could need want please about there here does done just like some more most very over under each every other which while where been being were their these those and the for not are but you can all any our its out use add fix new see how why who has had was get got let put set run'.split(' '))
+export function termsFrom(text: string): string[] {
+  const seen = new Set<string>()
+  for (const w of text.toLowerCase().split(/[^a-z0-9áéíóúñü_-]+/)) {
+    if (w.length >= 3 && !STOP.has(w)) seen.add(w)
+    if (seen.size >= 16) break
+  }
+  return [...seen]
+}
+
+// What of one file goes to the coach: all of a small file; of a large one, the sections (md) or
+// rows (csv) that mention the terms, in the file's own order.
+export function excerpt(kind: KbFile['k'], text: string, terms: string[], budget: number): string {
+  if (text.length <= budget) return text
+  const low = terms.map(t => t.toLowerCase()).filter(Boolean)
+  const hits = (s: string) => {
+    const l = s.toLowerCase()
+    let n = 0
+    for (const t of low) if (l.includes(t)) n++
+    return n
+  }
+  if (kind === 'csv') {
+    const lines = text.split(/\r?\n/)
+    const header = lines[0] ?? ''
+    const out = [header]
+    let used = header.length
+    const matched = lines.slice(1).filter(l => l.trim() && hits(l) > 0)
+    const rows = matched.length ? matched : lines.slice(1, 12)
+    for (const r of rows) {
+      const cut = r.slice(0, 1200)
+      if (used + cut.length + 1 > budget) break
+      out.push(cut)
+      used += cut.length + 1
+    }
+    if (matched.length === 0) out.push('(no row mentions the request: these are the first rows)')
+    return out.join('\n')
+  }
+  const parts = text.split(/\n(?=#{1,4}\s)/)
+  const scored = parts.map((body, i) => ({ i, body, score: i === 0 ? 0 : hits(body) }))
+  const keep = new Set<number>()
+  let used = 0
+  const intro = (parts[0] ?? '').slice(0, 700)
+  used += intro.length
+  for (const s of [...scored].filter(x => x.score > 0).sort((a, b) => b.score - a.score)) {
+    const len = Math.min(s.body.length, 3500)
+    if (used + len > budget) continue
+    keep.add(s.i)
+    used += len
+  }
+  if (keep.size === 0) return text.slice(0, budget)
+  const chosen = scored.filter(s => keep.has(s.i)).map(s => s.body.slice(0, 3500))
+  return [intro, ...chosen].filter(Boolean).join('\n\n[...]\n\n')
+}
+
+// The coach's answer to "which files does this prompt need": JSON if it kept to it, else any
+// numbers it wrote. Numbers are 1-based positions in the index it was shown.
+export function parsePick(text: string, count: number): Array<{ i: number; terms: string[] }> {
+  const out: Array<{ i: number; terms: string[] }> = []
+  const add = (n: unknown, terms: unknown) => {
+    const i = Number(n) - 1
+    if (!Number.isInteger(i) || i < 0 || i >= count || out.some(x => x.i === i) || out.length >= 10) return
+    out.push({ i, terms: Array.isArray(terms) ? terms.map(t => String(t).toLowerCase().slice(0, 40)).slice(0, 8) : [] })
+  }
+  try {
+    const m = /\{[\s\S]*\}/.exec(text)
+    const parsed = m ? (JSON.parse(m[0]) as { files?: Array<{ n?: unknown; terms?: unknown }> }) : undefined
+    for (const f of parsed?.files ?? []) add(f?.n, f?.terms)
+  } catch {}
+  if (out.length === 0) for (const m of text.matchAll(/\b(\d{1,3})\b/g)) add(m[1], [])
+  return out
+}
+
+// One line per file, as the coach is shown it.
+export function indexText(files: KbFile[], limit = 45000): string {
+  const lines: string[] = []
+  let used = 0
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i]
+    if (!f) continue
+    const line = `${i + 1}. ${f.p} [${f.k}, ${kchars(f.n)} chars]${f.h.length ? ` ${f.h.join(' | ')}` : ''}`.slice(0, 300)
+    if (used + line.length > limit) {
+      lines.push(`(${files.length - i} more files not listed)`)
+      break
+    }
+    lines.push(line)
+    used += line.length + 1
+  }
+  return lines.join('\n')
+}
+
+// A bigger rule book needs a stronger reader. Opus and Fable are never suggested: they cost
+// several times more, and that choice is the person's.
+export function suggestModel(files: number, chars: number): { model: string; why: string } {
+  if (files === 0) return { model: 'haiku', why: 'no knowledge files: a rewrite needs no more' }
+  if (chars < 100_000 && files < 40) return { model: 'haiku', why: `${files} files, ${kchars(chars)} chars: small enough for the fastest model` }
+  return { model: 'sonnet', why: `${files} files, ${kchars(chars)} chars: picking the right rules among this many needs a stronger model` }
+}
+
+const PICK = `You choose which knowledge files a prompt engineer needs before rewriting a user's request for a coding agent.
+You get the request and a numbered index of the project's files: path, kind, size, then headings (md), the skill's description, or column names (csv).
+Choose the files whose rules, decisions or data bear on the request: at most 8, fewer when fewer apply, none when none applies.
+For each, give 3 to 6 short lowercase search terms (single words, as they would appear in the file) that locate the relevant sections or rows.
+Answer with JSON only, no other text: {"files":[{"n":3,"terms":["billing","refund"]}]}`
+
+async function kbHome($: Api): Promise<string> {
+  try {
+    return String((await $.env.get('HOME')) ?? '')
+  } catch {
+    return ''
+  }
+}
+
+// Lists a project's .md and .csv files and its skills, with a line of headings for each.
+async function scanProject($: Api, root: string): Promise<KbIndex> {
+  const found: Array<{ abs: string; p: string; k: KbFile['k']; n: number }> = []
+  let isCut = false
+  const queue: Array<{ dir: string; rel: string; depth: number }> = [{ dir: root, rel: '', depth: 0 }]
+  let listed = 0
+  while (queue.length && !isCut) {
+    const at = queue.shift()!
+    if (++listed > 2500) {
+      isCut = true
+      break
+    }
+    let entries: Awaited<ReturnType<Api['fs']['list']>> = []
+    try {
+      entries = await $.fs.list(at.dir)
+    } catch {
+      continue
+    }
+    for (const f of entries) {
+      const rel = at.rel ? `${at.rel}/${f.name}` : f.name
+      if (f.kind === 'dir') {
+        const hidden = f.name.startsWith('.') && f.name !== '.claude'
+        if (!hidden && !KB_SKIP_DIRS.has(f.name.toLowerCase()) && at.depth < KB_MAX_DEPTH) {
+          queue.push({ dir: `${at.dir}/${f.name}`, rel, depth: at.depth + 1 })
+        }
+      } else if (f.kind === 'file' && f.size > 0) {
+        const k = /\.csv$/i.test(f.name) ? 'csv' : /\.md$/i.test(f.name) ? 'md' : undefined
+        if (!k) continue
+        if (found.length >= KB_MAX_FILES) {
+          isCut = true
+          break
+        }
+        found.push({ abs: `${at.dir}/${f.name}`, p: rel, k, n: f.size })
+      }
+    }
+  }
+  // The person's own rules and skills, which apply to every project. Listed by full path.
+  const home = await kbHome($)
+  if (home) {
+    try {
+      const st = await $.fs.stat(`${home}/.claude/CLAUDE.md`)
+      if (st.kind === 'file') found.unshift({ abs: `${home}/.claude/CLAUDE.md`, p: '~/.claude/CLAUDE.md', k: 'md', n: st.size })
+    } catch {}
+    try {
+      for (const s of await $.fs.list(`${home}/.claude/skills`)) {
+        if (s.kind === 'file' || found.length >= KB_MAX_FILES + 80) continue
+        try {
+          const st = await $.fs.stat(`${home}/.claude/skills/${s.name}/SKILL.md`)
+          if (st.kind === 'file') found.push({ abs: `${home}/.claude/skills/${s.name}/SKILL.md`, p: `~/.claude/skills/${s.name}/SKILL.md`, k: 'md', n: st.size })
+        } catch {}
+      }
+    } catch {}
+  }
+  const files: KbFile[] = []
+  for (let i = 0; i < found.length; i += 16) {
+    const batch = found.slice(i, i + 16)
+    const heads = await Promise.all(
+      batch.map(async f => {
+        try {
+          return String(await $.fs.read(f.abs, { offset: 0, length: KB_HEAD_BYTES }))
+        } catch {
+          return ''
+        }
+      }),
+    )
+    batch.forEach((f, j) => files.push({ p: f.p, k: f.k, n: f.n, h: headingsOf(f.k, f.p, heads[j] ?? '') }))
+  }
+  return { root, at: await $.clock.now(), files, isCut }
+}
+
+const absOf = (root: string, home: string, p: string) => (p.startsWith('~/') ? `${home}/${p.slice(2)}` : `${root}/${p}`)
+
+async function kbRoot($: Api, s: Settings): Promise<string> {
+  if (s.kbProject === 'none') return ''
+  if (s.kbProject !== 'auto') return s.kbProject
+  try {
+    return String(await $.session.cwd())
+  } catch {
+    return ''
+  }
+}
+
+async function loadIndex($: Api, root: string, isFresh = false): Promise<KbIndex | undefined> {
+  if (!root) return undefined
+  if (!isFresh) {
+    try {
+      const saved = (await $.store.get(storeKey('kb', root))) as KbIndex | undefined
+      if (saved && typeof saved === 'object' && Array.isArray(saved.files) && saved.root === root) {
+        const now = await $.clock.now().catch(() => 0)
+        if (!now || now - saved.at < KB_STALE_MS) return saved
+      }
+    } catch {}
+  }
+  const idx = await scanProject($, root)
+  try {
+    await $.store.set(storeKey('kb', root), idx)
+  } catch {}
+  return idx
+}
+
+async function loadPrefs($: Api, root: string): Promise<{ pins: string[]; skips: string[] }> {
+  try {
+    const p = (await $.store.get(storeKey('kbprefs', root))) as { pins?: unknown; skips?: unknown } | undefined
+    const list = (x: unknown) => (Array.isArray(x) ? x.map(String) : [])
+    return { pins: list(p?.pins), skips: list(p?.skips) }
+  } catch {
+    return { pins: [], skips: [] }
+  }
+}
+
+// Brings the panel's knowledge lines up to date with the chosen project. isScan: scan it now.
+async function refreshKb($: Api, isScan = false) {
+  try {
+    const s = (await read($, settings)) as Settings
+    const root = await kbRoot($, s)
+    if (!root) {
+      await update($, kbState, (x): KbState => ({ ...x, info: null, read: [], pins: [], skips: [], busy: '' }))
+      return
+    }
+    let idx: KbIndex | undefined
+    if (isScan) {
+      await update($, kbState, (x): KbState => ({ ...x, busy: 'Scanning files…' }))
+      idx = await loadIndex($, root, true)
+    } else {
+      try {
+        const saved = (await $.store.get(storeKey('kb', root))) as KbIndex | undefined
+        if (saved && Array.isArray(saved.files) && saved.root === root) idx = saved
+      } catch {}
+    }
+    const prefs = await loadPrefs($, root)
+    await update($, kbState, (x): KbState => ({
+      ...x,
+      busy: '',
+      pins: prefs.pins,
+      skips: prefs.skips,
+      read: x.info?.root === root ? x.read : [],
+      info: {
+        root,
+        name: baseName(root),
+        files: idx ? idx.files.length : -1,
+        chars: idx ? idx.files.reduce((n, f) => n + f.n, 0) : 0,
+        at: idx ? idx.at : 0,
+        isCut: idx?.isCut === true,
+      },
+    }))
+  } catch {
+    try {
+      await update($, kbState, (x): KbState => ({ ...x, busy: '' }))
+    } catch {}
+  }
+}
+
+async function setPref($: Api, p: string, kind: 'pin' | 'skip' | 'clear') {
+  const k = await read($, kbState)
+  const root = k.info?.root
+  if (!root) return
+  const pins = k.pins.filter(x => x !== p)
+  const skips = k.skips.filter(x => x !== p)
+  if (kind === 'pin' && !k.pins.includes(p)) pins.push(p)
+  if (kind === 'skip' && !k.skips.includes(p)) skips.push(p)
+  await $.store.set(storeKey('kbprefs', root), { pins, skips })
+  await update($, kbState, (x): KbState => ({ ...x, pins, skips }))
+}
+
+// Paths a rules file names: in backticks (spaces allowed) or bare. ~ is the home folder.
+export function pathsIn(text: string, home: string): string[] {
+  const out = new Set<string>()
+  const add = (raw: string) => {
+    let p = raw.trim().replace(/[.,;:)\]]+$/, '').replace(/\/+$/, '')
+    if (p.startsWith('~/')) p = `${home}/${p.slice(2)}`
+    if (!p.startsWith('/') || p.split('/').length < 4 || p.length > 300) return
+    if (p === home || p.startsWith(`${home}/.claude`) || /[*<>|]/.test(p)) return
+    out.add(p)
+  }
+  for (const m of text.matchAll(/`((?:~\/|\/)[^`\n]+)`/g)) add(m[1] ?? '')
+  for (const m of text.matchAll(/(?:^|[\s(])((?:~\/|\/)[\w.\-\/]+)/gm)) add(m[1] ?? '')
+  return [...out].slice(0, 60)
+}
+
+// The project a named path belongs to: the nearest folder at or above it that has a CLAUDE.md.
+async function projectOf($: Api, path: string, home: string): Promise<string | undefined> {
+  let at = path
+  for (let i = 0; i < 5; i++) {
+    if (!at || at === '/' || at === home || at.split('/').length < 3) return undefined
+    try {
+      if (await $.fs.exists(`${at}/CLAUDE.md`)) return at
+    } catch {}
+    at = at.slice(0, at.lastIndexOf('/'))
+  }
+  return undefined
+}
+
+// Projects are found two ways, both on this machine only: folders the person has used Claude
+// Code in that carry a CLAUDE.md (Claude's own list), and folders their main ~/.claude/CLAUDE.md
+// points to. Folders added by hand are kept.
+async function findProjects($: Api) {
+  await update($, kbState, (x): KbState => ({ ...x, busy: 'Looking for projects…' }))
+  const found: KbProject[] = []
+  try {
+    const home = await kbHome($)
+    const raw = String(await $.fs.read(`${home}/.claude.json`))
+    const paths = Object.keys((JSON.parse(raw) as { projects?: Record<string, unknown> }).projects ?? {})
+    for (const p of paths) {
+      if (found.length >= 40) break
+      if (p === home || p === '/' || /\/(worktrees|scratch-workspaces)\//.test(p) || /\/\.claude(\/|$)/.test(p)) continue
+      try {
+        if (await $.fs.exists(`${p}/CLAUDE.md`)) found.push({ path: p, name: baseName(p) })
+      } catch {}
+    }
+  } catch {}
+  try {
+    const home = await kbHome($)
+    const main = String(await $.fs.read(`${home}/.claude/CLAUDE.md`))
+    for (const p of pathsIn(main, home)) {
+      if (found.length >= 40) break
+      const root = await projectOf($, p, home)
+      if (root && !found.some(f => f.path === root)) found.push({ path: root, name: baseName(root) })
+    }
+  } catch {}
+  await saveProjects($, found, true)
+}
+
+async function saveProjects($: Api, add: KbProject[], isFound = false) {
+  const next = await update($, kbState, (x): KbState => {
+    const byPath = new Map(x.projects.map(p => [p.path, p]))
+    for (const p of add) if (!byPath.has(p.path)) byPath.set(p.path, p)
+    const projects = [...byPath.values()].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 60)
+    return { ...x, projects, busy: isFound ? `Found ${add.length} project${add.length === 1 ? '' : 's'}: pick one in the Knowledge list above.` : '' }
+  })
+  try {
+    await $.store.set('kbProjects', next.projects)
+  } catch {}
+}
+
+async function addProject($: Api, typed: string) {
+  let path = typed.trim().replace(/\/+$/, '')
+  if (!path) return
+  if (path.startsWith('~/')) path = `${await kbHome($)}/${path.slice(2)}`
+  let isDir = false
+  try {
+    isDir = (await $.fs.stat(path)).kind === 'dir'
+  } catch {}
+  if (!path.startsWith('/') || !isDir) {
+    await update($, kbState, (x): KbState => ({ ...x, busy: 'Not added: that is not a folder on this computer. Use its full path.' }))
+    return
+  }
+  await saveProjects($, [{ path, name: baseName(path) }])
+  await saveSettings($, { kbProject: path })
+  await refreshKb($, true)
+}
+
+// What the coach gets for one prompt. Never throws; '' when knowledge is off or nothing applies.
+async function knowledge($: Api, query: string): Promise<string> {
+  try {
+    const s = (await read($, settings)) as Settings
+    const root = await kbRoot($, s)
+    if (!root) return ''
+    const idx = await loadIndex($, root)
+    if (!idx || idx.files.length === 0) {
+      await refreshKb($)
+      return ''
+    }
+    const prefs = await loadPrefs($, root)
+    const files = idx.files.filter(f => !prefs.skips.includes(f.p))
+    const total = files.reduce((n, f) => n + f.n, 0)
+    const own = termsFrom(query)
+    let picks: Array<{ f: KbFile; terms: string[] }> = []
+    let note = ''
+    if (total <= KB_ALL_UNDER) {
+      picks = files.map(f => ({ f, terms: own }))
+    } else {
+      const r = await $.model
+        .complete({
+          model: MODELS[s.model]?.id ?? s.model,
+          system: PICK,
+          prompt: `REQUEST:\n${query.slice(0, 6000)}\n\nINDEX:\n${indexText(files)}`,
+          effort: 'low',
+          maxTokens: 700,
+          timeoutMs: 90000,
+        })
+        .catch(() => undefined)
+      const chosen = r && r.isAnswered ? parsePick(r.text, files.length) : []
+      if (!r || !r.isAnswered) note = 'The picking step failed: only pinned files and CLAUDE.md files were read.'
+      for (const c of chosen) {
+        const f = files[c.i]
+        if (f) picks.push({ f, terms: [...new Set([...c.terms, ...own])] })
+      }
+      // Pinned files always go; if the pick failed, the rule files at the top still do.
+      const always = files.filter(f => prefs.pins.includes(f.p) || (chosen.length === 0 && /(^|\/)CLAUDE\.md$/.test(f.p)))
+      for (const f of always.reverse()) if (!picks.some(p => p.f.p === f.p)) picks.unshift({ f, terms: own })
+    }
+    const home = await kbHome($)
+    const parts: string[] = []
+    const readList: KbRead[] = []
+    let left = KB_SEND_BUDGET
+    for (const { f, terms } of picks) {
+      if (left < 400) break
+      try {
+        const text = String(await $.fs.read(absOf(root, home, f.p), { offset: 0, length: 4 * 1024 * 1024 - 1 }))
+        const cut = excerpt(f.k, text, terms, Math.min(KB_FILE_BUDGET, left))
+        if (!cut.trim()) continue
+        left -= cut.length
+        parts.push(`--- ${f.p} ---\n${cut}`)
+        readList.push({ p: f.p, used: cut.length, of: text.length })
+      } catch {}
+    }
+    const prefsNow = prefs
+    await update($, kbState, (x): KbState => ({
+      ...x,
+      read: readList,
+      pins: prefsNow.pins,
+      skips: prefsNow.skips,
+      busy: note,
+      info: { root, name: baseName(root), files: idx.files.length, chars: idx.files.reduce((n, f) => n + f.n, 0), at: idx.at, isCut: idx.isCut },
+    }))
+    return parts.join('\n\n')
+  } catch {
+    return ''
+  }
+}
+
 
 // Sends exactly `text` as the person's own message. It becomes the goal the
 // coach checks the next answers against.
@@ -356,7 +797,7 @@ async function askNext($: Api) {
   try {
     await update($, draft, (x): Draft => ({ ...x, status: 'thinking', message: '' }))
     const goal = d.goal || '(no goal recorded: judge the answer on its own)'
-    const text = await ask($, `${NEXT}\n\nORIGINAL GOAL:\n${goal}\n\nEXECUTOR'S FINAL ANSWER:\n${d.lastAnswer.slice(-20000)}`)
+    const text = await ask($, `${NEXT}\n\nORIGINAL GOAL:\n${goal}\n\nEXECUTOR'S FINAL ANSWER:\n${d.lastAnswer.slice(-20000)}`, COACH, `${goal}\n${d.lastAnswer.slice(-3000)}`)
     editing = undefined
     await update($, draft, (x): Draft =>
       !text
@@ -467,6 +908,14 @@ export const register: Register = on => {
       }
     } catch {}
     if (!startCollapsed) await openPane($)
+    try {
+      const projects = await $.store.get('kbProjects')
+      if (Array.isArray(projects)) {
+        const clean = (projects as KbProject[]).filter(p => p && typeof p.path === 'string' && typeof p.name === 'string')
+        await update($, kbState, (x): KbState => ({ ...x, projects: clean }))
+      }
+      await refreshKb($)
+    } catch {}
     try {
       $.clock.every(60_000, async () => {
         try {
@@ -644,6 +1093,7 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Select } = $.ui.resolve(e)
     const s = (await read($, settings)) as Settings
     const d = await read($, draft)
+    const k = await read($, kbState)
     const set = (patch: Partial<Settings>) => () => saveSettings($, patch)
     const current = () => editing ?? d.improved
     const busy = d.status === 'thinking'
@@ -652,6 +1102,7 @@ export const register: Register = on => {
     const effort = s.effort ?? 'medium'
     const insights = await insightsLine($, Box, Text)
     const working = await read($, turnActive)
+    const suggested = k.info && k.info.files >= 0 ? suggestModel(k.info.files, k.info.chars) : undefined
     const collapseBtn = (
       <Button key="collapse" variant="secondary" onPress={() => void toggleCollapsed($, true)}>
         Collapse ›
@@ -711,7 +1162,7 @@ export const register: Register = on => {
             {stat('ENGINEER', `${model.label} · ${effort}`)}
             {stat('MAIN CHAT', s.improveChat ? 'auto-improved' : 'as written')}
             {stat('PLAYBOOK', s.usePlaybook ? 'on' : 'off')}
-            {stat('KNOWLEDGE', s.useKb ? 'chat + KB files' : 'chat only')}
+            {stat('KNOWLEDGE', s.kbProject === 'none' ? 'chat only' : `chat + ${k.info?.name ?? 'KB files'}`)}
           </Box>
           {insights}
         </Box>
@@ -914,13 +1365,96 @@ export const register: Register = on => {
           <Select
             key="sel-kb"
             label="Knowledge"
-            value={s.useKb ? 'on' : 'off'}
+            value={s.kbProject}
             options={[
-              { value: 'on', label: 'Chat + KB files (CLAUDE.md · .md · .csv · skills)' },
-              { value: 'off', label: 'Chat text only' },
+              { value: 'none', label: 'Chat text only' },
+              { value: 'auto', label: "Chat + KB files — this session's folder (automatic)" },
+              ...k.projects.map(pr => ({ value: pr.path, label: `Chat + KB files — ${pr.name}` })),
+              ...(s.kbProject !== 'none' && s.kbProject !== 'auto' && !k.projects.some(pr => pr.path === s.kbProject)
+                ? [{ value: s.kbProject, label: `Chat + KB files — ${baseName(s.kbProject)}` }]
+                : []),
             ]}
-            onSelect={v => void saveSettings($, { useKb: v === 'on' })}
+            onSelect={v => void saveSettings($, { kbProject: v }).then(() => refreshKb($))}
           />
+          {s.kbProject !== 'none' && (
+            <Box key="kb" flexDirection="column" gap={1}>
+              <Text key="kb-status" size="footnote" color="subtle">
+                {k.busy !== ''
+                  ? k.busy
+                  : !k.info || k.info.files < 0
+                    ? 'Not scanned yet: the files are listed on the first prompt, or press Scan files.'
+                    : `${k.info.name}: ${k.info.files} files (.md, .csv, skills), ${kchars(k.info.chars)} chars${k.info.isCut ? ', list cut at the limit' : ''}. Each prompt reads only the parts it needs.`}
+              </Text>
+              <Box flexDirection="row" gap={1} flexWrap="wrap">
+                <Button key="kb-scan" variant="secondary" onPress={() => void refreshKb($, true)}>
+                  Scan files
+                </Button>
+                {suggested && suggested.model !== s.model && (
+                  <Button key="kb-suggest" variant="secondary" onPress={() => void saveSettings($, { model: suggested.model })}>
+                    Use {MODELS[suggested.model]?.label ?? suggested.model}
+                  </Button>
+                )}
+              </Box>
+              {suggested && (
+                <Text key="kb-suggest-why" size="footnote" color="subtle">
+                  Suggested engineer: {MODELS[suggested.model]?.label ?? suggested.model} ({suggested.why}).
+                </Text>
+              )}
+              {k.read.length > 0 && (
+                <Box key="kb-read" flexDirection="column">
+                  {label('Read for the last prompt')}
+                  {k.read.slice(0, 10).map((r, i) => (
+                    <Box key={`kb-r-${i}`} flexDirection="row" gap={1} flexWrap="wrap" alignItems="center">
+                      <Text size="footnote">
+                        {r.p} · {kchars(r.used)} of {kchars(r.of)}
+                      </Text>
+                      <Button key={`kb-pin-${i}`} variant="secondary" onPress={() => void setPref($, r.p, k.pins.includes(r.p) ? 'clear' : 'pin')}>
+                        {k.pins.includes(r.p) ? 'Always ■' : 'Always □'}
+                      </Button>
+                      <Button key={`kb-skip-${i}`} variant="secondary" onPress={() => void setPref($, r.p, 'skip')}>
+                        Never
+                      </Button>
+                    </Box>
+                  ))}
+                </Box>
+              )}
+              {(k.pins.length > 0 || k.skips.length > 0) && (
+                <Box key="kb-prefs" flexDirection="column">
+                  {k.pins.slice(0, 8).map((p0, i) => (
+                    <Box key={`kb-p-${i}`} flexDirection="row" gap={1} alignItems="center">
+                      <Text size="footnote" color="subtle">always: {p0}</Text>
+                      <Button key={`kb-unpin-${i}`} variant="secondary" onPress={() => void setPref($, p0, 'clear')}>✕</Button>
+                    </Box>
+                  ))}
+                  {k.skips.slice(0, 8).map((p0, i) => (
+                    <Box key={`kb-s-${i}`} flexDirection="row" gap={1} alignItems="center">
+                      <Text size="footnote" color="subtle">never: {p0}</Text>
+                      <Button key={`kb-unskip-${i}`} variant="secondary" onPress={() => void setPref($, p0, 'clear')}>✕</Button>
+                    </Box>
+                  ))}
+                </Box>
+              )}
+            </Box>
+          )}
+          {/* Always there, so a project can be found or added before Knowledge is turned on. */}
+          <Box key="kb-projects" flexDirection="column" gap={1}>
+            <Box flexDirection="row" gap={1} flexWrap="wrap" alignItems="center">
+              <Button key="kb-find" variant="secondary" onPress={() => void findProjects($)}>
+                Find my projects
+              </Button>
+              {s.kbProject === 'none' && k.busy !== '' && (
+                <Text size="footnote" color="subtle">{k.busy}</Text>
+              )}
+            </Box>
+            <Input
+              key="kb-add"
+              rows={1}
+              value=""
+              placeholder="Add a project folder (full path), then Enter"
+              onSubmit={v => void addProject($, v)}
+              submitLabel="add"
+            />
+          </Box>
           <Select
             key="sel-quiet"
             label="Chat"

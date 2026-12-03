@@ -1,5 +1,9 @@
 # Senior Prompt Engineer
 
+<p align="center"><img src="docs/no-more-vibe-coders.png" alt="Comic panel with a speech bubble that says: No more vibe coders." width="560"></p>
+
+Hi, I'm Brian Vasquez, CEO of [ZeusSEO](https://zeuseo.com), a tool built for people who work in SEO, local SEO and paid ads. Today I'm sharing one of our own tools as open source, to help people who vibe code improve their skills and prompt like a true expert.
+
 A panel for **Claude Code Desktop** (the Code tab of the Claude desktop app) that sits beside the chat. You type a rough request, a second model rewrites it into a clear prompt (numbered tasks, acceptance criteria, a closing report), and you decide what gets sent: the improved version, your edit of it, or your original.
 
 <p align="center"><img src="docs/panel.png" alt="The Senior Prompt Engineer panel: a box to type a prompt, buttons to improve it, and the settings" width="520"></p>
@@ -42,13 +46,34 @@ Type in the panel's box, then pick one:
 | --- | --- | --- |
 | Engineer | Sonnet 5.5 | The model that rewrites your prompts: Haiku 5.5, Sonnet 5.5, Opus 5.5 or Fable 5.2. |
 | Effort | medium | How hard that model thinks. Higher is slower and uses more of your plan. |
-| Knowledge | Chat text only | "Chat + KB files" also gives the rewriting model your rules and project files. See "What it reads and sends" below. |
+| Knowledge | Chat text only | Pick a project and the rewriting model also gets the parts of its rules and files that bear on your prompt. See "Knowledge" below. |
 | Chat | quiet | Quiet hides tool rows and the short notes Claude writes between tool calls, leaving your messages and the final answers. Full shows everything. |
 | Also improve what I type in the main chat | off | On: messages typed in the normal chat box are rewritten and sent without a review. If the rewrite fails, your original is sent. |
 | Use the prompt engineer playbook | on | Adds the playbook in `skills/prompt-engineering/SKILL.md` to the rewriting model's instructions. Edit that file to change how prompts are written. |
 | Ask Claude to wrap up when I go quiet | off | See "The wrap-up message" below. |
 
 Settings are saved and apply to every session.
+
+## Knowledge: your project's rules and files
+
+Turn it on by choosing something other than "Chat text only" in the Knowledge setting:
+
+- **This session's folder (automatic)**: the folder the session was opened in.
+- **A named project**: press **Find my projects** to list the folders you have used Claude Code in that have a `CLAUDE.md`, plus any project your main `~/.claude/CLAUDE.md` points to, or type any folder's full path in "Add a project folder" (a USB or synced cloud folder works, as long as it is a folder on this computer).
+
+How it works:
+
+1. **Scan.** The mod lists every `.md` and `.csv` file in the project, subfolders included, plus your skills and your global `~/.claude/CLAUDE.md`. For each it notes the headings (md), the description (skills) or the column names (csv). Hidden folders, `node_modules`, build output and the like are skipped; the list stops at 400 files. The scan is redone after a day, or when you press **Scan files**.
+2. **Pick.** For each prompt, the rewriting model is shown your prompt and that list, and names the files that apply (at most 8). A small knowledge base (under 30,000 characters) skips this step and is sent whole.
+3. **Read.** Only the matching sections (md) or rows (csv) of those files are added to the model's instructions, up to 40,000 characters per prompt.
+
+The panel shows **Read for the last prompt**: each file used and how much of it. From there you can mark a file **Always** (sent with every prompt) or **Never** (left out even if picked).
+
+**What should I ask next?** uses the same steps, so its follow-up questions can come from your project's own rules.
+
+**Suggested engineer.** The panel suggests a model from the size of the knowledge base: Haiku 5.5 for a small one, Sonnet 5.5 once there are 40 files or 100,000 characters to choose among. It never suggests Opus or Fable; pick those yourself when a prompt is worth the cost.
+
+The list of files and your Always/Never choices are kept per computer. A second computer scans once on its own.
 
 ## The playbook is also a skill
 
@@ -59,7 +84,7 @@ Settings are saved and apply to every session.
 Read this before turning things on.
 
 - **Every rewrite is a model call** on your Claude plan, made with the model and effort you picked. It receives the text you typed and the instructions in this mod.
-- **Knowledge, when on**, also sends the rewriting model: your global `~/.claude/CLAUDE.md`, the project's `CLAUDE.md`, every `.md` and `.csv` file in the top level of the project folder (up to 8,000 characters each, 40,000 in total), and the names of your installed skills. Leave it off in a folder whose files you would not paste into a chat.
+- **Knowledge, when on**, adds one more model call per prompt (the pick), which is sent your prompt and the list of file names with their headings or column names. The rewrite call then also gets the picked parts of those files, up to 40,000 characters. To find your projects the mod reads the folder names in `~/.claude.json` and the paths named in your `~/.claude/CLAUDE.md`, both on your machine. Leave Knowledge off for a folder whose files you would not paste into a chat.
 - **What should I ask next?** sends your goal and the last 20,000 characters of Claude's final answer.
 - **Quiet chat** keeps the text of Claude's in-between notes in the plugin's local store on your machine (the most recent 2,000), so it can keep hiding them after a restart. They are not sent anywhere.
 - Nothing is sent to any server other than the model calls above.

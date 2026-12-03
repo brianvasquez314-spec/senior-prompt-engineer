@@ -454,7 +454,7 @@ test('the box key sends as written: no improve call, available from the start', 
   await ui.unmount()
 })
 
-import { migrateSettings, shouldSelfCheck } from './register'
+import { excerpt, headingsOf, indexText, migrateSettings, parsePick, pathsIn, shouldSelfCheck, suggestModel, termsFrom } from './register'
 
 test('closing self-check fires only when idle, not done, and cooling or at 50% context', () => {
   const base = { enabled: true, done: false, asked: false, askedContext: false, working: false, idleMs: 5 * 60_000, cacheLeftMs: 8 * 60_000, contextPct: 20, userTurns: 4 }
@@ -549,6 +549,9 @@ test('settings saved by an older version carry over: "Improved only" becomes the
   // Saved by this version: taken as it is, and a new install gets the defaults (wrap-up off).
   expect(migrateSettings({ improveChat: false, autoClose: false })).toEqual({ improveChat: false, autoClose: false })
   expect(migrateSettings({ strictImprove: true, quiet: false })).toEqual({ quiet: false }) // the old checkbox value is dropped
+  expect(migrateSettings({ useKb: true })).toEqual({ kbProject: 'auto' }) // the old on/off switch
+  expect(migrateSettings({ useKb: false })).toEqual({ kbProject: 'none' })
+  expect(migrateSettings({ useKb: true, kbProject: '/work/shop' })).toEqual({ kbProject: '/work/shop' })
   expect(migrateSettings(undefined)).toEqual({})
 })
 
@@ -634,4 +637,220 @@ test('without the session-insights mod the cache line is simply not drawn', asyn
   expect(await ui.find({ type: 'Text', text: /FRESH LANE|KEEP GOING|not available/ })).toBeUndefined()
   expect(await ui.find({ key: 'improved' })).toBeDefined()
   await ui.unmount()
+})
+
+// ── Knowledge base ──────────────────────────────────────────────────────────
+
+test('index notes: md headings, a skill description, csv columns', () => {
+  expect(headingsOf('md', 'docs/rules.md', '# Rules\n\ntext\n## Billing\n### Refunds\n#### too deep')).toEqual(['Rules', 'Billing', 'Refunds'])
+  expect(headingsOf('md', '.claude/skills/ship/SKILL.md', '---\nname: ship\ndescription: Ships a release.\n---\n# Ship')).toEqual(['Ships a release.', 'Ship'])
+  expect(headingsOf('csv', 'kb.csv', 'id,topic,"rule"\n1,a,b')).toEqual(['id', 'topic', 'rule'])
+  expect(indexText([{ p: 'docs/rules.md', k: 'md', n: 78000, h: ['Rules', 'Billing'] }])).toBe('1. docs/rules.md [md, 78k chars] Rules | Billing')
+})
+
+test('excerpt: a small file goes whole; a large md gives matching sections; a large csv gives matching rows', () => {
+  expect(excerpt('md', '# A\nshort', ['zzz'], 1000)).toBe('# A\nshort')
+  const filler = 'lorem ipsum dolor sit amet. '.repeat(120)
+  const md = `# Rules\nintro\n## Billing\nRefunds need the owner. ${filler}\n## Colors\nUse blue. ${filler}\n## Deploys\nNever on Friday. ${filler}`
+  const cut = excerpt('md', md, ['refunds'], 5000)
+  expect(cut).toMatch(/Refunds need the owner/)
+  expect(cut).not.toMatch(/Use blue/)
+  expect(cut).not.toMatch(/Never on Friday/)
+  expect(cut.length).toBeLessThanOrEqual(5200)
+  const rows = Array.from({ length: 400 }, (_, i) => `${i},topic${i},${i === 250 ? 'refunds need the owner' : 'nothing here at all'}`)
+  const csv = ['id,topic,rule', ...rows].join('\n')
+  const got = excerpt('csv', csv, ['refunds'], 2000)
+  expect(got.split('\n')[0]).toBe('id,topic,rule') // the header always comes along
+  expect(got).toMatch(/250,topic250,refunds need the owner/)
+  expect(got.split('\n').length).toBe(2)
+})
+
+test('the picking answer is read as JSON, or as bare numbers; out-of-range and repeats are dropped', () => {
+  expect(parsePick('{"files":[{"n":2,"terms":["Billing","refund"]},{"n":9},{"n":2}]}', 3)).toEqual([{ i: 1, terms: ['billing', 'refund'] }])
+  expect(parsePick('I would read 1 and 3.', 3)).toEqual([{ i: 0, terms: [] }, { i: 2, terms: [] }])
+  expect(parsePick('{"files":[]}', 3)).toEqual([])
+  expect(termsFrom('Please fix the refund button on the billing page')).toEqual(['refund', 'button', 'billing', 'page'])
+})
+
+test('suggested engineer follows the size of the knowledge base, and never suggests the costly models', () => {
+  expect(suggestModel(0, 0).model).toBe('haiku')
+  expect(suggestModel(12, 40_000).model).toBe('haiku')
+  expect(suggestModel(12, 400_000).model).toBe('sonnet')
+  expect(suggestModel(300, 50_000).model).toBe('sonnet')
+})
+
+const filler = 'lorem ipsum dolor sit amet. '.repeat(700) // ~19k chars: makes the base too big to send whole
+const TREE: Record<string, Array<{ name: string; kind: 'file' | 'dir' | 'other'; size: number; mtimeMs: number; isLink: boolean }>> = {}
+const FILES: Record<string, string> = {
+  '/work/shop/CLAUDE.md': '# Shop rules\nBe kind.',
+  '/work/shop/docs/rules.md': `# Rules\nintro\n## Billing\nRefunds need the owner. ${filler}\n## Colors\nUse blue. ${filler}`,
+  '/work/shop/docs/kb.csv': ['id,topic,rule', '1,colors,use blue', '2,billing,refunds over 100 need a ticket', ...Array.from({ length: 600 }, (_, i) => `${i + 3},misc,nothing here at all ${i}`)].join('\n'),
+  '/work/shop/node_modules/pkg/README.md': '# should never be listed',
+  '/work/shop/src/app.ts': 'code',
+}
+for (const path of Object.keys(FILES)) {
+  const parts = path.split('/').slice(1)
+  for (let i = 1; i <= parts.length; i++) {
+    const dir = '/' + parts.slice(0, i - 1).join('/')
+    const name = parts[i - 1] as string
+    const list = (TREE[dir === '/' ? '/' : dir] ??= [])
+    if (!list.some(e => e.name === name)) list.push({ name, kind: i === parts.length ? 'file' : 'dir', size: i === parts.length ? (FILES[path] as string).length : 0, mtimeMs: 0, isLink: false })
+  }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const kbSetup = (on: (event: any, hook: (...args: any[]) => unknown) => unknown, seen: { picks: number; systems: string[]; reads: string[] }, stored: Record<string, unknown>) => {
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('env.get', () => ({ value: '/home/me' }))
+  on('session.cwd', () => ({ value: '/somewhere/else' }))
+  on('clock.now', () => ({ value: 1_800_000_000_000 }))
+  on('store.get', (_: unknown, e: { key: string }) => ({ value: stored[e.key] }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
+    stored[e.key] = e.value
+    return { value: undefined }
+  })
+  on('fs.list', (_: unknown, e: { path?: string }) => {
+    const list = TREE[String(e.path)]
+    if (!list) throw new Error('ENOENT')
+    return { value: list }
+  })
+  on('fs.stat', (_: unknown, e: { path: string }) => {
+    if (TREE[e.path]) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, version: 1 } }
+    const text = FILES[e.path]
+    if (text === undefined) throw new Error('ENOENT')
+    return { value: { kind: 'file', size: text.length, mtimeMs: 0, isLink: false, version: 1 } }
+  })
+  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: FILES[e.path] !== undefined || TREE[e.path] !== undefined }))
+  on('fs.read', (_: unknown, e: { path: string; options?: { offset?: number; length?: number } }) => {
+    const text = FILES[e.path]
+    if (text === undefined) throw new Error('ENOENT')
+    const length = e.options?.length ?? text.length
+    if (length > 5000) seen.reads.push(e.path) // a full read, not the scan's look at the top
+    return { value: text.slice(e.options?.offset ?? 0, (e.options?.offset ?? 0) + length) }
+  })
+  on('model.complete', (_: unknown, e: { system?: unknown; prompt?: unknown }) => {
+    const system = String(e.system)
+    if (/choose which knowledge files/.test(system)) {
+      seen.picks++
+      const index = String(e.prompt)
+      const n = (name: string) => Number(new RegExp(`(\\d+)\\. ${name}`).exec(index)?.[1])
+      return { value: { isAnswered: true, text: JSON.stringify({ files: [{ n: n('docs/rules.md'), terms: ['refunds'] }, { n: n('docs/kb.csv'), terms: ['refunds'] }] }), usage: {} } as never }
+    }
+    seen.systems.push(system)
+    return { value: { isAnswered: true, text: 'IMPROVED', usage: {} } as never }
+  })
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => ({ text: e.text }))
+}
+
+test('a chosen project is scanned (subfolders too), and a prompt gets only the sections and rows it needs', async ($, on) => {
+  const seen = { picks: 0, systems: [] as string[], reads: [] as string[] }
+  const stored: Record<string, unknown> = { settings: { kbProject: '/work/shop', usePlaybook: false, improveChat: true } }
+  kbSetup(on, seen, stored)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect((await $.prompt.submit({ text: 'fix the refunds flow' } as never)).text).toBe('IMPROVED')
+
+  // The scan kept an index: subfolders are in, node_modules and code files are not.
+  const key = Object.keys(stored).find(k => k.startsWith('kb:'))
+  const index = stored[key as string] as { files: Array<{ p: string; h: string[] }> }
+  expect(index.files.map(f => f.p).sort()).toEqual(['CLAUDE.md', 'docs/kb.csv', 'docs/rules.md'])
+  expect(index.files.find(f => f.p === 'docs/rules.md')?.h).toEqual(['Rules', 'Billing', 'Colors'])
+
+  // One picking call, then the rewrite, whose instructions hold the matching parts only.
+  expect(seen.picks).toBe(1)
+  const system = seen.systems[0] as string
+  expect(system).toMatch(/PROJECT KNOWLEDGE/)
+  expect(system).toMatch(/--- docs\/rules\.md ---/)
+  expect(system).toMatch(/Refunds need the owner/)
+  expect(system).not.toMatch(/Use blue\. lorem/)
+  expect(system).toMatch(/2,billing,refunds over 100 need a ticket/)
+  expect(system).not.toMatch(/1,colors,use blue/)
+  expect(system).not.toMatch(/Be kind/) // CLAUDE.md was not picked and is not pinned
+  expect([...new Set(seen.reads)].sort()).toEqual(['/work/shop/docs/kb.csv', '/work/shop/docs/rules.md'])
+
+  // The panel says what was read, and how much of it.
+  let ui = await $.ui.mount(PANE_AT(120))
+  expect((await ui.find({ type: 'Text', text: /docs\/rules\.md · / }))?.text).toMatch(/of 39k/)
+  expect(await ui.find({ type: 'Text', text: /shop: 3 files/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Suggested engineer: Haiku 5\.5/ })).toBeDefined()
+
+  // "Never" a file: it is left out of the next prompt even if it would be picked. "Always": it goes even unpicked.
+  await ui.press({ key: 'kb-skip-1' }) // the second file read: docs/kb.csv
+  for (let i = 0; i < 200; i++) await Promise.resolve()
+  await ui.unmount()
+  await $.prompt.submit({ text: 'fix the refunds flow again' } as never)
+  expect(seen.systems[1]).not.toMatch(/--- docs\/kb\.csv ---/)
+  expect(seen.systems[1]).toMatch(/--- docs\/rules\.md ---/)
+  ui = await $.ui.mount(PANE_AT(120))
+  expect(await ui.find({ type: 'Text', text: /never: docs\/kb\.csv/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Chat text only reads no file and makes no picking call; the light edit never gets knowledge', async ($, on) => {
+  const seen = { picks: 0, systems: [] as string[], reads: [] as string[] }
+  const stored: Record<string, unknown> = { settings: { kbProject: 'none', usePlaybook: false, improveChat: true } }
+  kbSetup(on, seen, stored)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'fix the refunds flow' } as never)
+  expect(seen.picks).toBe(0)
+  expect(seen.reads).toEqual([])
+  expect(seen.systems[0]).not.toMatch(/PROJECT KNOWLEDGE/)
+  expect(Object.keys(stored).some(k => k.startsWith('kb:'))).toBe(false)
+
+  stored.settings = { kbProject: '/work/shop', usePlaybook: false }
+  let ui = await $.ui.mount(PANE_AT(120))
+  await ui.unmount()
+})
+
+test('Find my projects: folders Claude was used in and folders the main CLAUDE.md points to; a typed folder is added and chosen', async ($, on) => {
+  const seen = { picks: 0, systems: [] as string[], reads: [] as string[] }
+  const stored: Record<string, unknown> = { settings: { kbProject: 'auto', usePlaybook: false } }
+  FILES['/home/me/.claude.json'] = JSON.stringify({ projects: { '/work/shop': {}, '/work/none': {}, '/home/me': {}, '/work/shop/.claude/worktrees/x': {} } })
+  // The main rules file points into a second project, by a file deep inside it.
+  FILES['/home/me/.claude/CLAUDE.md'] = 'Blog rules live in `/work/blog/posts/style guide.md`. Also see ~/.claude/skills and /work/none/x.md.'
+  FILES['/work/blog/CLAUDE.md'] = '# Blog'
+  kbSetup(on, seen, stored)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount(PANE_AT(120))
+  await ui.press({ key: 'kb-find' })
+  for (let i = 0; i < 400; i++) await Promise.resolve()
+  await ui.unmount()
+  expect(stored.kbProjects).toEqual([{ path: '/work/blog', name: 'blog' }, { path: '/work/shop', name: 'shop' }])
+
+  ui = await $.ui.mount(PANE_AT(120))
+  await ui.input({ key: 'kb-add', text: 'not a path', kind: 'submit' })
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+  await ui.unmount()
+  expect((stored.settings as { kbProject: string }).kbProject).toBe('auto') // refused: nothing changed
+  ui = await $.ui.mount(PANE_AT(120))
+  expect(await ui.find({ type: 'Text', text: /Not added: that is not a folder/ })).toBeDefined()
+  await ui.input({ key: 'kb-add', text: '/work/shop/docs/', kind: 'submit' })
+  for (let i = 0; i < 600; i++) await Promise.resolve()
+  await ui.unmount()
+  expect((stored.settings as { kbProject: string }).kbProject).toBe('/work/shop/docs')
+  expect((stored.kbProjects as Array<{ name: string }>).map(p => p.name)).toEqual(['blog', 'docs', 'shop'])
+  ui = await $.ui.mount(PANE_AT(120))
+  expect(await ui.find({ type: 'Text', text: /docs: 3 files/ })).toBeDefined() // its two files and the main CLAUDE.md
+  await ui.unmount()
+  delete FILES['/home/me/.claude.json']
+  delete FILES['/home/me/.claude/CLAUDE.md']
+  delete FILES['/work/blog/CLAUDE.md']
+})
+
+test('Find my projects and Add a folder are there even while Knowledge is on Chat text only', async ($, on) => {
+  on('store.get', () => ({ value: undefined }))
+  const ui = await $.ui.mount(PANE_AT(70))
+  expect(await ui.find({ key: 'kb-find' })).toBeDefined()
+  expect(await ui.find({ key: 'kb-add' })).toBeDefined()
+  expect(await ui.find({ key: 'kb-scan' })).toBeUndefined() // nothing to scan until a project is chosen
+  await ui.unmount()
+})
+
+test('paths named in a rules file: backticks keep spaces, ~ is home, the mod\'s own folders and short paths are left out', () => {
+  expect(pathsIn('Use `~/Documents/Shop App/CLAUDE.md`, see /work/blog/posts. Not `~/.claude/skills`, not /tmp, not `npm run build`.', '/home/me')).toEqual([
+    '/home/me/Documents/Shop App/CLAUDE.md',
+    '/work/blog/posts',
+  ])
 })

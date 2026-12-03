@@ -1434,7 +1434,6 @@ export const register: Register = on => {
           <Text bold color={isOn ? 'claude' : 'subtle'}>{isOn ? '■' : '□'}</Text>
           <Text> {text}</Text>
         </Button>
-        <Text key={`${key}-help`} color="subtle">{help}</Text>
       </Box>
     )
     // A Settings section's header: closed until pressed, and it stays as the person left it.

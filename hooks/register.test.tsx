@@ -1185,7 +1185,8 @@ test('audit mode on: Write is refused end to end, persisted setting survives a n
   // Toggle audit off from the panel: Write passes again and the change is stored.
   await openSections($)
   const ui = await $.ui.mount(PANE_AT(70))
-  expect(await ui.find({ type: 'Text', text: /without modifying files/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Enable Project Audit & Security Review/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /without modifying files/ })).toBeUndefined() // no text under the checkboxes
   await ui.press({ key: 'chk-audit-btn' })
   for (let i = 0; i < 60; i++) await Promise.resolve()
   await ui.unmount()

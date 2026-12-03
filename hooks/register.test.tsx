@@ -939,6 +939,33 @@ test('"list my requests" adds one line to what the person sends, from the chat o
   expect(seen.calls).toBe(0) // no model call: it is only a line of text
 })
 
+test('"work in parallel" adds its own line once, before the status line, and to nothing automatic', async ($, on) => {
+  const sent: string[] = []
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: { parallel: true, listRequests: true } } : { value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
+  const typed = (await $.prompt.submit({ text: 'rebuild the three pages' } as never)).text
+  expect(typed).toMatch(/^rebuild the three pages\n\n\(Where parts of this are independent, do them in parallel/)
+  expect(typed).toMatch(/no two touch the same thing[\s\S]*list every request/)
+  expect((await $.prompt.submit({ text: 'run the task', origin: { kind: 'scheduled-trigger' } } as never)).text).toBe('run the task')
+  sent.length = 0
+  let ui = await $.ui.mount(PANE_AT(70))
+  expect(await ui.find({ type: 'Text', text: /work in parallel, no collisions/ })).toBeDefined()
+  await ui.input({ key: 'improved', text: 'ship it', kind: 'submit' })
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+  await ui.unmount()
+  const last = sent[sent.length - 1] as string
+  expect(last.split('do them in parallel').length).toBe(2)
+})
+
 test('off by default: nothing is added to a message', async ($, on) => {
   const seen = { calls: 0, systems: [] as string[] }
   chatSetup(on, () => undefined, seen)
@@ -961,7 +988,7 @@ test('Settings has three sections, all closed at first; each opens on its own an
     return { value: undefined }
   })
   const dropdowns = ['sel-model', 'sel-effort', 'sel-kb', 'sel-quiet']
-  const checks = ['chk-chat', 'chk-playbook', 'chk-autoclose', 'chk-decide', 'chk-list']
+  const checks = ['chk-chat', 'chk-playbook', 'chk-autoclose', 'chk-decide', 'chk-list', 'chk-parallel']
   const projects = ['sel-project', 'kb-find', 'kb-add']
   let ui = await $.ui.mount(PANE_AT(70))
   for (const k of ['sec-options', 'sec-checks', 'sec-projects']) expect((await ui.find({ key: k }))?.text).toMatch(/▸/)

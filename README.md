@@ -57,6 +57,7 @@ The header shows **AGENTS**: how many agents are working right now and how many 
 | Ask Claude to wrap up when I go quiet | off | See "The wrap-up message" below. |
 | Let the buttons answer, propose & decide | on | The improve buttons do more than reword. They are shown Claude's last reply, so they answer the questions it asked, pick between the options it offered, and ask it for proposals when a choice matters. They decide values that can be edited later, prices and other billing settings included. They never decide real spending (a purchase, a charge, a refund), sign-ins, deleting data, publishing or anything that cannot be undone: those are listed under "Needs your call". With Knowledge on, your project's own rules can move that line either way. With nothing typed, **Improve & Review** drafts the reply to Claude's last message. Light Edit is never affected. |
 | Ask Claude to list my requests & status | off | Adds one line to each message you send (from the chat or the panel) asking Claude to end its answer with every request you have made in the session and its status: done, in progress, pending or blocked. The line is visible in your message. |
+| Ask Claude to work in parallel, no collisions | off | Adds one line to each message you send asking Claude to split independent work across subagents, workflows or separate sessions, to give each one its own files so no two touch the same thing, and to say who owns what before starting. Small or dependent work is still done in one go. The line is visible in your message. |
 
 Settings are grouped in three sections that start closed: **Options** (the dropdowns), **Checkboxes** and **Projects**. Press a section's name to open or close it. Settings are saved and apply to every session.
 
@@ -81,9 +82,15 @@ The panel shows **Read for the last prompt**: each file used and how much of it.
 
 The list of files and your Always/Never choices are kept per computer. A second computer scans once on its own.
 
-## The playbook is also a skill
+## The skills that come with it
 
-`skills/prompt-engineering/SKILL.md` is a normal Claude Code skill, so Claude itself can use it when you ask it to write or improve a prompt, with or without the panel.
+Three normal Claude Code skills ship in `skills/`. Claude can use each one with or without the panel, and you can edit them to fit how you work.
+
+| Skill | What it is for |
+| --- | --- |
+| `prompt-engineering` | The playbook for turning a rough request into a clear, checkable prompt. Also read by the panel when "Use the prompt engineer playbook" is on. |
+| `session-naming` | One way to title sessions so the sidebar tells you the truth: a status mark first (active, waiting, blocked, done), then what the session is about. |
+| `session-handoff` | What Claude writes when a session ends with work left: a prompt a fresh session can act on without the old conversation. |
 
 ## What it reads and sends
 

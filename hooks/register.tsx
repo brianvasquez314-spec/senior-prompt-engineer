@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS: Settings = {
   kbOn: false,
   kbProject: 'auto',
   listRequests: false,
+  parallel: false,
   decide: true,
   secOptions: false,
   secChecks: false,
@@ -748,6 +749,7 @@ async function send($: Api, text: string, isNewGoal: boolean) {
   editing = undefined
   try {
     const s = (await read($, settings)) as Settings
+    if (s.parallel && !text.includes(PARALLEL)) text = `${text}\n\n${PARALLEL}`
     if (s.listRequests && !text.includes(LIST_REQUESTS)) text = `${text}\n\n${LIST_REQUESTS}`
   } catch {}
   const r = await $.prompt.submit({ text, asUser: true })
@@ -1014,6 +1016,8 @@ export function shouldSelfCheck(x: {
 
 // "Ask Claude to list my requests": one line added to what the person sends, so every answer
 // ends with a firm status of everything asked in the session.
+// One line, visible in the message: split independent work, and give each worker its own files.
+const PARALLEL = '(Where parts of this are independent, do them in parallel: subagents, more than one workflow, or separate sessions, whichever fits. Give each one its own files and resources so no two touch the same thing, and do anything shared one at a time. Before starting, say who owns what. If the work is small or its parts depend on each other, do it in one go and say so.)'
 const LIST_REQUESTS = '(After your answer, list every request I have made in this session with its status: done, in progress, pending or blocked. Use a list or a table, whichever reads better.)'
 
 // Text framed as a tag or a bracketed notice is an automation's, never a person's typing.
@@ -1132,6 +1136,9 @@ export const register: Register = on => {
         }))
       }
       // The person's own typed messages only; what the panel sends gets the line in send().
+      if (s.parallel && typed && !e.isMeta && !e.command && text.trim() && !looksAutomated(e.text) && !text.includes(PARALLEL)) {
+        text = `${text}\n\n${PARALLEL}`
+      }
       if (s.listRequests && typed && !e.isMeta && !e.command && text.trim() && !looksAutomated(e.text) && !text.includes(LIST_REQUESTS)) {
         text = `${text}\n\n${LIST_REQUESTS}`
       }
@@ -1576,6 +1583,7 @@ export const register: Register = on => {
             {check('chk-autoclose', s.autoClose, 'Ask Claude to wrap up when I go quiet', { autoClose: !s.autoClose })}
             {check('chk-decide', s.decide, 'Let the buttons answer, propose & decide', { decide: !s.decide })}
           {check('chk-list', s.listRequests, 'Ask Claude to list my requests & status', { listRequests: !s.listRequests })}
+            {check('chk-parallel', s.parallel, 'Ask Claude to work in parallel, no collisions', { parallel: !s.parallel })}
             </Box>
           )}
           {section('sec-projects', 'Projects', s.secProjects, { secProjects: !s.secProjects })}

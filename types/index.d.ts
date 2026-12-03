@@ -11,6 +11,8 @@ export type Settings = {
   kbProject: string
   // Add a line to what the person sends asking for a status list of every request so far.
   listRequests: boolean
+  // Add a line to what the person sends asking for independent work to be split across agents, each owning its own files.
+  parallel: boolean
   // The improve buttons also answer the agent's questions, ask for proposals and decide, not only rewrite.
   decide: boolean
   // Which of the three Settings sections are open; all start closed.

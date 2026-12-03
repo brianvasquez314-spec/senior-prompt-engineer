@@ -22,6 +22,9 @@ const DEFAULT_SETTINGS: Settings = {
   kbOn: false,
   kbProject: 'auto',
   listRequests: false,
+  secOptions: false,
+  secChecks: false,
+  secProjects: false,
   model: 'sonnet',
   effort: 'medium',
   quiet: true,
@@ -40,7 +43,7 @@ const EMPTY: Draft = {
 }
 
 const settings = atom({ plugin: 'senior-prompt-engineer', key: 'settings' } as const, DEFAULT_SETTINGS, {
-  shape: 'settings-7',
+  shape: 'settings-8',
 })
 // Text of the in-between notes Claude wrote next to tool calls, so the chat can hide them.
 const turnActive = atom({ plugin: 'senior-prompt-engineer', key: 'turnActive' } as const, false)
@@ -192,7 +195,9 @@ async function toggleCollapsed($: Api, isCollapsed: boolean) {
 
 async function saveSettings($: Api, patch: Partial<Settings>) {
   const next = await update($, settings, (x): Settings => ({ ...(x as Settings), ...patch }))
-  await $.store.set('settings', next)
+  try {
+    await $.store.set('settings', next)
+  } catch {}
 }
 
 // ── Knowledge base: projects, a file index, and what each prompt needs from it ──
@@ -1186,6 +1191,13 @@ export const register: Register = on => {
         <Text> {text}</Text>
       </Button>
     )
+    // A Settings section's header: closed until pressed, and it stays as the person left it.
+    const section = (key: string, title: string, isOpen: boolean, patch: Partial<Settings>) => (
+      <Button key={key} variant="secondary" onPress={() => void saveSettings($, patch)}>
+        <Text bold>{isOpen ? '▾' : '▸'}</Text>
+        <Text> {title}</Text>
+      </Button>
+    )
     const stat = (k: string, v: string) => (
       <Box key={`s-${k}`} flexDirection="column">
         <Text size="caption" color="subtle">{k}</Text>
@@ -1399,108 +1411,58 @@ export const register: Register = on => {
         {/* ── Settings ───────────────────────────── */}
         <Box flexDirection="column" gap={1} borderStyle="round" borderColor="subtle" borderDimColor padding={1}>
           {label('Settings')}
-          <Select
-            key="sel-model"
-            label="Engineer"
-            value={s.model}
-            options={Object.entries(MODELS).map(([k, m]) => ({ value: k, label: `${m.label} — ${m.note}` }))}
-            onSelect={v => void saveSettings($, { model: v })}
-          />
-          <Select
-            key="sel-effort"
-            label="Effort"
-            value={effort}
-            options={EFFORTS.map(x => ({ value: x, label: x }))}
-            onSelect={v => void saveSettings($, { effort: v as Settings['effort'] })}
-          />
-          <Select
-            key="sel-kb"
-            label="Knowledge"
-            value={s.kbOn ? 'on' : 'off'}
-            options={[
-              { value: 'off', label: 'Chat text only' },
-              { value: 'on', label: `Chat + KB files — ${s.kbProject === 'auto' ? "this session's folder" : baseName(s.kbProject)}` },
-            ]}
-            onSelect={v => void saveSettings($, { kbOn: v === 'on' }).then(() => refreshKb($))}
-          />
-          {s.kbOn && (
-            <Box key="kb" flexDirection="column" gap={1}>
-              <Text key="kb-status" size="footnote" color="subtle">
-                {k.busy !== ''
-                  ? k.busy
-                  : !k.info || k.info.files < 0
-                    ? 'Not scanned yet: the files are listed on the first prompt, or press Scan files.'
-                    : `${k.info.name}: ${k.info.files} files (.md, .csv, skills), ${kchars(k.info.chars)} chars${k.info.isCut ? ', list cut at the limit' : ''}. Each prompt reads only the parts it needs.`}
-              </Text>
-              <Box flexDirection="row" gap={1} flexWrap="wrap">
-                <Button key="kb-scan" variant="secondary" onPress={() => void refreshKb($, true)}>
-                  Scan files
-                </Button>
-                {suggested && suggested.model !== s.model && (
-                  <Button key="kb-suggest" variant="secondary" onPress={() => void saveSettings($, { model: suggested.model })}>
-                    Use {MODELS[suggested.model]?.label ?? suggested.model}
-                  </Button>
-                )}
-              </Box>
-              {suggested && (
-                <Text key="kb-suggest-why" size="footnote" color="subtle">
-                  Suggested engineer: {MODELS[suggested.model]?.label ?? suggested.model} ({suggested.why}).
-                </Text>
-              )}
-              {k.read.length > 0 && (
-                <Box key="kb-read" flexDirection="column">
-                  {label('Read for the last prompt')}
-                  {k.read.slice(0, 10).map((r, i) => (
-                    <Box key={`kb-r-${i}`} flexDirection="row" gap={1} flexWrap="wrap" alignItems="center">
-                      <Text size="footnote">
-                        {r.p} · {kchars(r.used)} of {kchars(r.of)}
-                      </Text>
-                      <Button key={`kb-pin-${i}`} variant="secondary" onPress={() => void setPref($, r.p, k.pins.includes(r.p) ? 'clear' : 'pin')}>
-                        {k.pins.includes(r.p) ? 'Always ■' : 'Always □'}
-                      </Button>
-                      <Button key={`kb-skip-${i}`} variant="secondary" onPress={() => void setPref($, r.p, 'skip')}>
-                        Never
-                      </Button>
-                    </Box>
-                  ))}
-                </Box>
-              )}
-              {(k.pins.length > 0 || k.skips.length > 0) && (
-                <Box key="kb-prefs" flexDirection="column">
-                  {k.pins.slice(0, 8).map((p0, i) => (
-                    <Box key={`kb-p-${i}`} flexDirection="row" gap={1} alignItems="center">
-                      <Text size="footnote" color="subtle">always: {p0}</Text>
-                      <Button key={`kb-unpin-${i}`} variant="secondary" onPress={() => void setPref($, p0, 'clear')}>✕</Button>
-                    </Box>
-                  ))}
-                  {k.skips.slice(0, 8).map((p0, i) => (
-                    <Box key={`kb-s-${i}`} flexDirection="row" gap={1} alignItems="center">
-                      <Text size="footnote" color="subtle">never: {p0}</Text>
-                      <Button key={`kb-unskip-${i}`} variant="secondary" onPress={() => void setPref($, p0, 'clear')}>✕</Button>
-                    </Box>
-                  ))}
-                </Box>
-              )}
+          {section('sec-options', 'Options', s.secOptions, { secOptions: !s.secOptions })}
+          {s.secOptions && (
+            <Box key="opts" flexDirection="column" gap={1}>
+            <Select
+              key="sel-model"
+              label="Engineer"
+              value={s.model}
+              options={Object.entries(MODELS).map(([k, m]) => ({ value: k, label: `${m.label} — ${m.note}` }))}
+              onSelect={v => void saveSettings($, { model: v })}
+            />
+            <Select
+              key="sel-effort"
+              label="Effort"
+              value={effort}
+              options={EFFORTS.map(x => ({ value: x, label: x }))}
+              onSelect={v => void saveSettings($, { effort: v as Settings['effort'] })}
+            />
+            <Select
+              key="sel-kb"
+              label="Knowledge"
+              value={s.kbOn ? 'on' : 'off'}
+              options={[
+                { value: 'off', label: 'Chat text only' },
+                { value: 'on', label: `Chat + KB files — ${s.kbProject === 'auto' ? "this session's folder" : baseName(s.kbProject)}` },
+              ]}
+              onSelect={v => void saveSettings($, { kbOn: v === 'on' }).then(() => refreshKb($))}
+            />
+            <Select
+              key="sel-quiet"
+              label="Chat"
+              value={s.quiet ? 'quiet' : 'full'}
+              options={[
+                { value: 'quiet', label: 'Quiet — only my messages and final answers' },
+                { value: 'full', label: 'Full — show every step' },
+              ]}
+              onSelect={v => void saveSettings($, { quiet: v === 'quiet' })}
+            />
+            <Text size="footnote" color="subtle">Effort: how hard it thinks. Higher is better, slower and uses more of your plan.</Text>
             </Box>
           )}
-          <Select
-            key="sel-quiet"
-            label="Chat"
-            value={s.quiet ? 'quiet' : 'full'}
-            options={[
-              { value: 'quiet', label: 'Quiet — only my messages and final answers' },
-              { value: 'full', label: 'Full — show every step' },
-            ]}
-            onSelect={v => void saveSettings($, { quiet: v === 'quiet' })}
-          />
-          {check('chk-chat', s.improveChat, 'Also improve what I type in the main chat', { improveChat: !s.improveChat })}
-          {check('chk-playbook', s.usePlaybook, 'Use the prompt engineer playbook', { usePlaybook: !s.usePlaybook })}
-          {check('chk-autoclose', s.autoClose, 'Ask Claude to wrap up when I go quiet', { autoClose: !s.autoClose })}
-          {check('chk-list', s.listRequests, 'Ask Claude to list my requests & status', { listRequests: !s.listRequests })}
-          <Text size="footnote" color="subtle">Effort: how hard it thinks. Higher is better, slower and uses more of your plan.</Text>
-          {/* Last in Settings: which project Knowledge reads, and how to find or add one. */}
-          <Box key="kb-projects" flexDirection="column" gap={1}>
-            {label('Projects')}
+          {section('sec-checks', 'Checkboxes', s.secChecks, { secChecks: !s.secChecks })}
+          {s.secChecks && (
+            <Box key="checks" flexDirection="column" gap={1}>
+            {check('chk-chat', s.improveChat, 'Also improve what I type in the main chat', { improveChat: !s.improveChat })}
+            {check('chk-playbook', s.usePlaybook, 'Use the prompt engineer playbook', { usePlaybook: !s.usePlaybook })}
+            {check('chk-autoclose', s.autoClose, 'Ask Claude to wrap up when I go quiet', { autoClose: !s.autoClose })}
+            {check('chk-list', s.listRequests, 'Ask Claude to list my requests & status', { listRequests: !s.listRequests })}
+            </Box>
+          )}
+          {section('sec-projects', 'Projects', s.secProjects, { secProjects: !s.secProjects })}
+          {s.secProjects && (
+            <Box key="kb-projects" flexDirection="column" gap={1}>
             <Select
               key="sel-project"
               label="Project"
@@ -1535,7 +1497,68 @@ export const register: Register = on => {
               onSubmit={v => void addProject($, v || addText)}
               submitLabel="add"
             />
-          </Box>
+            {s.kbOn && (
+              <Box key="kb" flexDirection="column" gap={1}>
+                <Text key="kb-status" size="footnote" color="subtle">
+                  {k.busy !== ''
+                    ? k.busy
+                    : !k.info || k.info.files < 0
+                      ? 'Not scanned yet: the files are listed on the first prompt, or press Scan files.'
+                      : `${k.info.name}: ${k.info.files} files (.md, .csv, skills), ${kchars(k.info.chars)} chars${k.info.isCut ? ', list cut at the limit' : ''}. Each prompt reads only the parts it needs.`}
+                </Text>
+                <Box flexDirection="row" gap={1} flexWrap="wrap">
+                  <Button key="kb-scan" variant="secondary" onPress={() => void refreshKb($, true)}>
+                    Scan files
+                  </Button>
+                  {suggested && suggested.model !== s.model && (
+                    <Button key="kb-suggest" variant="secondary" onPress={() => void saveSettings($, { model: suggested.model })}>
+                      Use {MODELS[suggested.model]?.label ?? suggested.model}
+                    </Button>
+                  )}
+                </Box>
+                {suggested && (
+                  <Text key="kb-suggest-why" size="footnote" color="subtle">
+                    Suggested engineer: {MODELS[suggested.model]?.label ?? suggested.model} ({suggested.why}).
+                  </Text>
+                )}
+                {k.read.length > 0 && (
+                  <Box key="kb-read" flexDirection="column">
+                    {label('Read for the last prompt')}
+                    {k.read.slice(0, 10).map((r, i) => (
+                      <Box key={`kb-r-${i}`} flexDirection="row" gap={1} flexWrap="wrap" alignItems="center">
+                        <Text size="footnote">
+                          {r.p} · {kchars(r.used)} of {kchars(r.of)}
+                        </Text>
+                        <Button key={`kb-pin-${i}`} variant="secondary" onPress={() => void setPref($, r.p, k.pins.includes(r.p) ? 'clear' : 'pin')}>
+                          {k.pins.includes(r.p) ? 'Always ■' : 'Always □'}
+                        </Button>
+                        <Button key={`kb-skip-${i}`} variant="secondary" onPress={() => void setPref($, r.p, 'skip')}>
+                          Never
+                        </Button>
+                      </Box>
+                    ))}
+                  </Box>
+                )}
+                {(k.pins.length > 0 || k.skips.length > 0) && (
+                  <Box key="kb-prefs" flexDirection="column">
+                    {k.pins.slice(0, 8).map((p0, i) => (
+                      <Box key={`kb-p-${i}`} flexDirection="row" gap={1} alignItems="center">
+                        <Text size="footnote" color="subtle">always: {p0}</Text>
+                        <Button key={`kb-unpin-${i}`} variant="secondary" onPress={() => void setPref($, p0, 'clear')}>✕</Button>
+                      </Box>
+                    ))}
+                    {k.skips.slice(0, 8).map((p0, i) => (
+                      <Box key={`kb-s-${i}`} flexDirection="row" gap={1} alignItems="center">
+                        <Text size="footnote" color="subtle">never: {p0}</Text>
+                        <Button key={`kb-unskip-${i}`} variant="secondary" onPress={() => void setPref($, p0, 'clear')}>✕</Button>
+                      </Box>
+                    ))}
+                  </Box>
+                )}
+              </Box>
+            )}
+            </Box>
+          )}
         </Box>
 
         {/* ── Footer ─────────────────────────────── */}

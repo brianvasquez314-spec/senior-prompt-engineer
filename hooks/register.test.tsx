@@ -1,5 +1,14 @@
 import { expect, test } from 'claude-code/testing'
 
+// The three Settings sections start closed; most tests work the controls inside them.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const openSections = async ($: any) => {
+  const ui = await $.ui.mount(PANE_AT(70))
+  for (const key of ['sec-options', 'sec-checks', 'sec-projects']) await ui.press({ key })
+  for (let i = 0; i < 60; i++) await Promise.resolve()
+  await ui.unmount()
+}
+
 const pane = (bodyColumns: number, surface: 'terminal' | 'desktop' | 'vscode' | 'mobile') =>
   ({
     plugin: 'senior-prompt-engineer',
@@ -23,6 +32,7 @@ test('the pane draws its title and every setting at phone, tablet and desktop wi
   on('store.set', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
 
   for (const [cols, surface] of [
     [36, 'mobile'],
@@ -64,6 +74,7 @@ test('a coach failure shows a toast and the reason, and sends the original', asy
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
 
   const sent = await $.prompt.submit({ text: 'fix the login button' } as never)
 
@@ -92,6 +103,7 @@ test('with Suggestions off (the default) a finished turn makes no model call', a
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.complete', (_, e) => ({ ...(e as object), text: '' }) as never)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   await $.prompt.submit({ text: 'fix it' } as never)
   expect(calls).toBe(1) // the improvement you asked for by sending
   await $.turn.complete({ answer: 'done', reason: 'answer', turnId: 't1', durationMs: 1, isAborted: false } as never)
@@ -180,6 +192,7 @@ test('Improve and review puts the improved text in the panel only, and the edite
     return { text: e.text }
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
 
   // Without the main-chat checkbox the chat is never touched: it goes as written, no model call.
   const passed = await $.prompt.submit({ text: 'typed in chat' } as never)
@@ -255,6 +268,7 @@ test('buttons: ask-next runs only on click, Improve and send skips review withou
   })
   on('turn.complete', (_, e) => ({ ...(e as object), text: '' }) as never)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
 
   // A finished answer costs nothing: no model call.
   await $.turn.complete({ answer: 'I did tasks 1 and 2.', reason: 'answer', turnId: 't1', durationMs: 1, isAborted: false } as never)
@@ -297,6 +311,7 @@ test('Add as new lines keeps the text and adds the notes below, with no model ca
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   {
     const u0 = await $.ui.mount(PANE_AT(70))
     await u0.input({ key: 'improved', text: 'rough', kind: 'change' })
@@ -328,6 +343,7 @@ test('the buttons sit in one row; Add as new lines only shows once an improved p
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
 
   for (const cols of [36, 70, 120]) {
     const ui = await $.ui.mount(PANE_AT(cols))
@@ -383,6 +399,7 @@ test('the light-edit button fixes spelling/structure/order only, sends it at onc
     return { text: e.text }
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
 
   const run = async (key: string) => {
     const u0 = await $.ui.mount(PANE_AT(70))
@@ -434,6 +451,7 @@ test('the box key sends as written: no improve call, available from the start', 
   on('turn.start', (_, e) => e as never)
   on('turn.complete', (_, e) => ({ ...(e as object), text: '' }) as never)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   let ui = await $.ui.mount(PANE_AT(70))
   expect(((await ui.find({ key: 'improved' }))?.props as { submitLabel?: string }).submitLabel).toBe('send as written')
   await ui.input({ key: 'improved', text: 'exactly this', kind: 'submit' })
@@ -492,6 +510,7 @@ test('Collapse hides the whole panel and leaves a button above the prompt; that 
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   expect(opens).toBe(1)
   const BAND = { plugin: 'senior-prompt-engineer', component: 'AbovePrompt', requestId: 'band', surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 } } } as never
 
@@ -533,6 +552,7 @@ test('at 52% context with a warm cache the badge says WRAP UP, not KEEP GOING', 
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   const ui = await $.ui.mount(PANE_AT(70))
   const badge = await ui.find({ type: 'Text', text: /WRAP UP/ })
   expect(badge?.text).toMatch(/WRAP UP/)
@@ -582,6 +602,7 @@ test('main chat off: a message with an @file or an attachment goes exactly as wr
   const seen = { calls: 0, systems: [] as string[] }
   chatSetup(on, () => ({ improveChat: false }), seen)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   expect((await $.prompt.submit({ text: 'look at @src/app.ts please' } as never)).text).toBe('look at @src/app.ts please')
   expect((await $.prompt.submit({ text: 'see this', attachments: [{ kind: 'image' }] } as never)).text).toBe('see this')
   expect(seen.calls).toBe(0)
@@ -591,6 +612,7 @@ test('main chat on: typed messages are improved, automatic notices are not', asy
   const seen = { calls: 0, systems: [] as string[] }
   chatSetup(on, () => ({ improveChat: true }), seen)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   expect((await $.prompt.submit({ text: 'fix the login button' } as never)).text).toBe('IMPROVED')
   expect(seen.calls).toBe(1)
   for (const text of ['<side-sessions-event>a session finished</side-sessions-event>', '[Closing self-check, sent automatically by a mod]\nwrap up']) {
@@ -609,6 +631,7 @@ test('the playbook checkbox adds the shipped skill file to the instructions; the
       : { value: undefined as never },
   )
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   await $.prompt.submit({ text: 'fix it' } as never)
   expect(seen.systems[0]).toMatch(/PLAYBOOK BODY/)
   expect(seen.systems[0]).not.toMatch(/name: prompt-engineering/) // front matter dropped
@@ -751,6 +774,7 @@ test('a chosen project is scanned (subfolders too), and a prompt gets only the s
   const stored: Record<string, unknown> = { settings: { kbProject: '/work/shop', usePlaybook: false, improveChat: true } }
   kbSetup(on, seen, stored)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
 
   expect((await $.prompt.submit({ text: 'fix the refunds flow' } as never)).text).toBe('IMPROVED')
 
@@ -795,6 +819,7 @@ test('Chat text only reads no file and makes no picking call; the light edit nev
   const stored: Record<string, unknown> = { settings: { kbProject: 'none', usePlaybook: false, improveChat: true } }
   kbSetup(on, seen, stored)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   await $.prompt.submit({ text: 'fix the refunds flow' } as never)
   expect(seen.picks).toBe(0)
   expect(seen.reads).toEqual([])
@@ -815,6 +840,7 @@ test('Find my projects: folders Claude was used in and folders the main CLAUDE.m
   FILES['/work/blog/CLAUDE.md'] = '# Blog'
   kbSetup(on, seen, stored)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   let ui = await $.ui.mount(PANE_AT(120))
   await ui.press({ key: 'kb-find' })
   for (let i = 0; i < 400; i++) await Promise.resolve()
@@ -843,6 +869,7 @@ test('Find my projects: folders Claude was used in and folders the main CLAUDE.m
 
 test('Find my projects and Add a folder are there even while Knowledge is on Chat text only', async ($, on) => {
   on('store.get', () => ({ value: undefined }))
+  await openSections($)
   const ui = await $.ui.mount(PANE_AT(70))
   expect(await ui.find({ key: 'kb-find' })).toBeDefined()
   expect(await ui.find({ key: 'kb-add' })).toBeDefined()
@@ -883,6 +910,7 @@ test('"list my requests" adds one line to what the person sends, from the chat o
     return { text: e.text }
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   const typed = (await $.prompt.submit({ text: 'fix the login button' } as never)).text
   expect(typed).toMatch(/^fix the login button\n\n\(After your answer, list every request/)
   expect(typed).toMatch(/list or a table/)
@@ -906,10 +934,50 @@ test('off by default: nothing is added to a message', async ($, on) => {
   const seen = { calls: 0, systems: [] as string[] }
   chatSetup(on, () => undefined, seen)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
   expect((await $.prompt.submit({ text: 'fix the login button' } as never)).text).toBe('fix the login button')
 })
 
 test('names that say "secrets" are never knowledge', () => {
   for (const n of ['Credentials-Registry', 'api_keys.csv', 'passwords.md', '.env.local', 'secrets', 'tokens.csv']) expect(looksSecret(n)).toBe(true)
   for (const n of ['docs', 'rules.md', 'keyword-research.csv', 'monkeys.md']) expect(looksSecret(n)).toBe(false)
+})
+
+test('Settings has three sections, all closed at first; each opens on its own and holds only its kind of control', async ($, on) => {
+  let stored: Record<string, unknown> | undefined
+  on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: stored } : { value: undefined }))
+  on('store.set', (_, e) => {
+    const x = e as { key?: string; value?: Record<string, unknown> }
+    if (x.key === 'settings') stored = x.value
+    return { value: undefined }
+  })
+  const dropdowns = ['sel-model', 'sel-effort', 'sel-kb', 'sel-quiet']
+  const checks = ['chk-chat', 'chk-playbook', 'chk-autoclose', 'chk-list']
+  const projects = ['sel-project', 'kb-find', 'kb-add']
+  let ui = await $.ui.mount(PANE_AT(70))
+  for (const k of ['sec-options', 'sec-checks', 'sec-projects']) expect((await ui.find({ key: k }))?.text).toMatch(/▸/)
+  for (const k of [...dropdowns, ...checks, ...projects]) expect(await ui.find({ key: k })).toBeUndefined()
+  expect(await ui.find({ key: 'improved' })).toBeDefined() // the prompt box is not part of Settings
+
+  await ui.press({ key: 'sec-checks' })
+  for (let i = 0; i < 60; i++) await Promise.resolve()
+  await ui.unmount()
+  expect(stored?.secChecks).toBe(true) // kept as the person left it
+  ui = await $.ui.mount(PANE_AT(70))
+  expect((await ui.find({ key: 'sec-checks' }))?.text).toMatch(/▾/)
+  for (const k of checks) expect(await ui.find({ key: k })).toBeDefined()
+  for (const k of [...dropdowns, ...projects]) expect(await ui.find({ key: k })).toBeUndefined()
+
+  await ui.press({ key: 'sec-options' })
+  await ui.press({ key: 'sec-projects' })
+  for (let i = 0; i < 60; i++) await Promise.resolve()
+  await ui.unmount()
+  ui = await $.ui.mount(PANE_AT(70))
+  for (const k of [...dropdowns, ...checks, ...projects]) expect(await ui.find({ key: k })).toBeDefined()
+  await ui.press({ key: 'sec-checks' })
+  for (let i = 0; i < 60; i++) await Promise.resolve()
+  await ui.unmount()
+  ui = await $.ui.mount(PANE_AT(70))
+  for (const k of checks) expect(await ui.find({ key: k })).toBeUndefined()
+  await ui.unmount()
 })

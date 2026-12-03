@@ -53,11 +53,11 @@ Type in the panel's box, then pick one:
 | Ask Claude to wrap up when I go quiet | off | See "The wrap-up message" below. |
 | Ask Claude to list my requests & status | off | Adds one line to each message you send (from the chat or the panel) asking Claude to end its answer with every request you have made in the session and its status: done, in progress, pending or blocked. The line is visible in your message. |
 
-Settings are saved and apply to every session.
+Settings are grouped in three sections that start closed: **Options** (the dropdowns), **Checkboxes** and **Projects**. Press a section's name to open or close it. Settings are saved and apply to every session.
 
 ## Knowledge: your project's rules and files
 
-Set **Knowledge** to "Chat + KB files", and choose which project it reads in the **Project** list at the end of Settings (choosing a project turns Knowledge on):
+Set **Knowledge** to "Chat + KB files", and choose which project it reads in the **Project** list in the Projects section of Settings (choosing a project turns Knowledge on):
 
 - **This session's folder (automatic)**: the folder the session was opened in.
 - **A named project**: press **Find my projects** to list the folders you have used Claude Code in that have a `CLAUDE.md`, plus every folder your main `~/.claude/CLAUDE.md` points to, or type any folder's full path in "Add a project folder" (a USB or synced cloud folder works, as long as it is a folder on this computer).

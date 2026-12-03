@@ -11,6 +11,10 @@ export type Settings = {
   kbProject: string
   // Add a line to what the person sends asking for a status list of every request so far.
   listRequests: boolean
+  // Which of the three Settings sections are open; all start closed.
+  secOptions: boolean
+  secChecks: boolean
+  secProjects: boolean
   model: string
   effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   quiet: boolean

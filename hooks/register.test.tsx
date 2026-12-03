@@ -958,7 +958,7 @@ test('Settings has three sections, all closed at first; each opens on its own an
     return { value: undefined }
   })
   const dropdowns = ['sel-model', 'sel-effort', 'sel-kb', 'sel-quiet']
-  const checks = ['chk-chat', 'chk-playbook', 'chk-autoclose', 'chk-list']
+  const checks = ['chk-chat', 'chk-playbook', 'chk-autoclose', 'chk-decide', 'chk-list']
   const projects = ['sel-project', 'kb-find', 'kb-add']
   let ui = await $.ui.mount(PANE_AT(70))
   for (const k of ['sec-options', 'sec-checks', 'sec-projects']) expect((await ui.find({ key: k }))?.text).toMatch(/▸/)
@@ -1038,5 +1038,73 @@ test('agents at work: a counter in the header and a list that opens, with workfl
   ui = await $.ui.mount(PANE_AT(120))
   expect(await ui.find({ type: 'Text', text: /^0 active · 0 workflows$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /No agent is working right now/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('answer, propose & decide: on by default, the buttons see the agent\'s last reply and may decide; never the light edit; off, a plain rewrite', async ($, on) => {
+  const calls: Array<{ system: string; prompt: string }> = []
+  const submitted: string[] = []
+  let stored: Record<string, unknown> | undefined
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: stored } : { value: undefined }))
+  on('store.set', (_, e) => {
+    const x = e as { key?: string; value?: Record<string, unknown> }
+    if (x.key === 'settings') stored = x.value
+    return { value: undefined }
+  })
+  on('model.complete', (_, e) => {
+    calls.push({ system: String((e as { system?: unknown }).system), prompt: String((e as { prompt?: unknown }).prompt) })
+    return { value: { isAnswered: true, text: 'DRAFT', usage: {} } as never }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  on('turn.complete', (_, e) => ({ ...(e as object), text: '' }) as never)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await openSections($)
+  const press = async (key: string, typed?: string) => {
+    if (typed !== undefined) {
+      const u0 = await $.ui.mount(PANE_AT(70))
+      const box = (await u0.find({ key: 'improved' })) ? 'improved' : undefined
+      if (box) await u0.input({ key: box, text: typed, kind: 'change' })
+      await u0.unmount()
+    }
+    const u1 = await $.ui.mount(PANE_AT(70))
+    await u1.press({ key })
+    for (let i = 0; i < 300; i++) await Promise.resolve()
+    await u1.unmount()
+  }
+
+  // Before Claude has said anything there is nothing to answer: a plain rewrite.
+  await press('improve', 'add a dark mode')
+  expect(calls[0]?.system).not.toMatch(/BEYOND REWRITING/)
+  await press('discard')
+
+  await $.turn.complete({ answer: 'Should I use Postgres or SQLite? Also, may I delete the old table?', reason: 'answer', turnId: 't1', durationMs: 1, isAborted: false } as never)
+
+  // Now the button gets the agent's questions and the rules for deciding.
+  await press('improve')
+  const c = calls[calls.length - 1] as { system: string; prompt: string }
+  expect(c.system).toMatch(/BEYOND REWRITING/)
+  expect(c.system).toMatch(/NEVER decide what only the user can/)
+  expect(c.prompt).toMatch(/USER MESSAGE:\n\(empty\)/) // nothing typed: it drafts the reply
+  expect(c.prompt).toMatch(/Should I use Postgres or SQLite\?/)
+  expect(submitted).toEqual([]) // shown for review, not sent
+  let ui = await $.ui.mount(PANE_AT(70))
+  expect(((await ui.find({ key: 'improved-1' }))?.props as { value?: string } | undefined)?.value ?? ((await ui.find({ key: 'improved' }))?.props as { value?: string }).value).toBe('DRAFT')
+  await ui.unmount()
+
+  // Turned off: the same press is the plain rewrite again, and needs text.
+  await press('discard')
+  await press('chk-decide')
+  expect(stored?.decide).toBe(false)
+  const before = calls.length
+  await press('improve')
+  expect(calls.length).toBe(before) // empty box, nothing to do
+  ui = await $.ui.mount(PANE_AT(70))
+  expect(await ui.find({ type: 'Text', text: /Nothing to improve/ })).toBeDefined()
   await ui.unmount()
 })

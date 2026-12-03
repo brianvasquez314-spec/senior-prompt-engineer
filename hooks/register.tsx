@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS: Settings = {
   kbOn: false,
   kbProject: 'auto',
   listRequests: false,
+  decide: true,
   secOptions: false,
   secChecks: false,
   secProjects: false,
@@ -45,7 +46,7 @@ const EMPTY: Draft = {
 }
 
 const settings = atom({ plugin: 'senior-prompt-engineer', key: 'settings' } as const, DEFAULT_SETTINGS, {
-  shape: 'settings-9b',
+  shape: 'settings-10',
 })
 // Text of the in-between notes Claude wrote next to tool calls, so the chat can hide them.
 const turnActive = atom({ plugin: 'senior-prompt-engineer', key: 'turnActive' } as const, false)
@@ -144,13 +145,13 @@ async function playbook($: Api): Promise<string> {
 
 // Never throws: a failure comes back as undefined.
 // query: the text the project's knowledge is picked for; without it no knowledge is read.
-async function ask($: Api, task: string, base: string = COACH, query = ''): Promise<string | undefined> {
+async function ask($: Api, task: string, base: string = COACH, query = '', extra = ''): Promise<string | undefined> {
   try {
     const s = (await read($, settings)) as Settings
     const kb = base === COACH && query && s.kbOn ? await knowledge($, query) : ''
     // The copy-editor (strict) step never gets the playbook: it must add nothing.
     const pb = base === COACH && s.usePlaybook ? await playbook($) : ''
-    const withPb = pb ? `${base}\n\nPLAYBOOK (how to write the prompt):\n${pb}` : base
+    const withPb = `${pb ? `${base}\n\nPLAYBOOK (how to write the prompt):\n${pb}` : base}${extra ? `\n\n${extra}` : ''}`
     const system = kb
       ? `${withPb}\n\nPROJECT KNOWLEDGE (the parts of the user's rules and files that bear on this request; follow them, and name the rule or file when you rely on one):\n${kb}`
       : withPb
@@ -175,9 +176,31 @@ async function ask($: Api, task: string, base: string = COACH, query = ''): Prom
 }
 
 // isLight: the copy-editor pass (spelling, structure, order; nothing added).
+// "Let the buttons answer, propose & decide": the coach also acts for the user, as a senior
+// engineer would, on what the coding agent last asked. Never the light edit, which adds nothing.
+const ADVISOR = `BEYOND REWRITING. You also act for the user as their senior engineer. You are shown the coding agent's last reply, which may hold questions, options or a plan awaiting the user.
+- Questions the agent asked that the user's message leaves open: answer them yourself. Choose what a careful senior engineer would: the option that fits the project's rules and knowledge, is the smallest that works, and can be undone. Write each as "Decision: <choice> (<reason in a few words>)".
+- Where the agent offered options and the user picked none: pick one the same way, and say which.
+- Where the request has more than one sound approach and the choice changes the result: ask the executor to propose 2 or 3 options with a recommendation before building. Where the choice is plain, decide.
+- If the user's message is itself a question, keep it as a question to the executor and add what the answer must include to be useful (evidence, file and line, trade-offs).
+- NEVER decide what only the user can: spending money, credentials or sign-ins, deleting data, publishing or releasing to production, anything that cannot be undone, or a personal preference you cannot infer. Tell the executor to stop and ask the user about those, and list them at the end of the prompt under "Needs your call:".
+- Do not invent facts about the project. A decision that rests on something you were not shown says so.
+- If the user's message is empty, write the reply to the agent's last message on those rules alone.`
+
 async function improveFirst($: Api, text: string, isLight = false): Promise<string | undefined> {
   if (isLight) return ask($, `Correct this message as instructed:\n\n${text}`, STRICT)
-  return ask($, `Rewrite this rough request into the best possible instruction for the executor:\n\n${text}`, COACH, text)
+  const s = (await read($, settings)) as Settings
+  const last = s.decide ? (await read($, draft)).lastAnswer : ''
+  if (!s.decide || !last) {
+    return ask($, `Rewrite this rough request into the best possible instruction for the executor:\n\n${text}`, COACH, text)
+  }
+  return ask(
+    $,
+    `Write the best possible instruction for the executor from the user's message, answering, proposing and deciding as instructed.\n\nUSER MESSAGE:\n${text.trim() || '(empty)'}\n\nLAST REPLY FROM THE CODING AGENT (context: it may hold questions or options awaiting the user):\n${last.slice(-8000)}`,
+    COACH,
+    text.trim() || last.slice(-2000),
+    ADVISOR,
+  )
 }
 
 async function openPane($: Api) {
@@ -887,8 +910,9 @@ async function improveAndSend($: Api, text: string, isLight = false) {
 }
 
 // "Improve": improves the box's text and shows it in the box for review. Never sends.
-async function improveOnly($: Api, text: string, isLight = false) {
-  if (running || !text.trim()) return
+// canBeEmpty: with nothing typed, the coach drafts the reply to the agent's last message.
+async function improveOnly($: Api, text: string, isLight = false, canBeEmpty = false) {
+  if (running || (!text.trim() && !canBeEmpty)) return
   running = true
   try {
     await update($, draft, (x): Draft => ({ ...x, status: 'thinking', message: '' }))
@@ -1372,11 +1396,13 @@ export const register: Register = on => {
                 dimColor={busy || running}
                 onPress={() => {
                   const text = (editing ?? (hasDraft ? d.improved : '')).trim()
-                  if (busy || running || !text) {
+                  // Nothing typed, but Claude said something: draft the reply to it (answers, decisions).
+                  const canReply = s.decide && d.lastAnswer !== '' && !hasDraft
+                  if (busy || running || (!text && !canReply)) {
                     if (!text) void update($, draft, (x): Draft => ({ ...x, message: 'Nothing to improve: type a prompt first.' }))
                     return
                   }
-                  void improveOnly($, text)
+                  void improveOnly($, text, false, canReply)
                 }}
               >
                 {busy || running ? 'Working...' : 'Improve & Review'}
@@ -1537,7 +1563,8 @@ export const register: Register = on => {
             {check('chk-chat', s.improveChat, 'Also improve what I type in the main chat', { improveChat: !s.improveChat })}
             {check('chk-playbook', s.usePlaybook, 'Use the prompt engineer playbook', { usePlaybook: !s.usePlaybook })}
             {check('chk-autoclose', s.autoClose, 'Ask Claude to wrap up when I go quiet', { autoClose: !s.autoClose })}
-            {check('chk-list', s.listRequests, 'Ask Claude to list my requests & status', { listRequests: !s.listRequests })}
+            {check('chk-decide', s.decide, 'Let the buttons answer, propose & decide', { decide: !s.decide })}
+          {check('chk-list', s.listRequests, 'Ask Claude to list my requests & status', { listRequests: !s.listRequests })}
             </Box>
           )}
           {section('sec-projects', 'Projects', s.secProjects, { secProjects: !s.secProjects })}

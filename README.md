@@ -55,6 +55,7 @@ The header shows **AGENTS**: how many agents are working right now and how many 
 | Also improve what I type in the main chat | off | On: messages typed in the normal chat box are rewritten and sent without a review. If the rewrite fails, your original is sent. |
 | Use the prompt engineer playbook | on | Adds the playbook in `skills/prompt-engineering/SKILL.md` to the rewriting model's instructions. Edit that file to change how prompts are written. |
 | Ask Claude to wrap up when I go quiet | off | See "The wrap-up message" below. |
+| Let the buttons answer, propose & decide | on | The improve buttons do more than reword. They are shown Claude's last reply, so they answer the questions it asked, pick between the options it offered, and ask it for proposals when a choice matters. They never decide money, sign-ins, deleting data, publishing or anything that cannot be undone: those are listed under "Needs your call". With nothing typed, **Improve & Review** drafts the reply to Claude's last message. Light Edit is never affected. |
 | Ask Claude to list my requests & status | off | Adds one line to each message you send (from the chat or the panel) asking Claude to end its answer with every request you have made in the session and its status: done, in progress, pending or blocked. The line is visible in your message. |
 
 Settings are grouped in three sections that start closed: **Options** (the dropdowns), **Checkboxes** and **Projects**. Press a section's name to open or close it. Settings are saved and apply to every session.
@@ -90,6 +91,7 @@ Read this before turning things on.
 
 - **Every rewrite is a model call** on your Claude plan, made with the model and effort you picked. It receives the text you typed and the instructions in this mod.
 - **Knowledge, when on**, adds one more model call per prompt (the pick), which is sent your prompt and the list of file names with their headings or column names. The rewrite call then also gets the picked parts of those files, up to 40,000 characters. To find your projects the mod reads the folder names in `~/.claude.json` and the paths named in your `~/.claude/CLAUDE.md`, both on your machine. Leave Knowledge off for a folder whose files you would not paste into a chat.
+- **Answer, propose & decide, when on**, sends the last 8,000 characters of Claude's last reply along with your text.
 - **What should I ask next?** sends your goal and the last 20,000 characters of Claude's final answer.
 - **Quiet chat** keeps the text of Claude's in-between notes in the plugin's local store on your machine (the most recent 2,000), so it can keep hiding them after a restart. They are not sent anywhere.
 - Nothing is sent to any server other than the model calls above.

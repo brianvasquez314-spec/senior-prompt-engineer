@@ -981,3 +981,56 @@ test('Settings has three sections, all closed at first; each opens on its own an
   for (const k of checks) expect(await ui.find({ key: k })).toBeUndefined()
   await ui.unmount()
 })
+
+test('agents at work: a counter in the header and a list that opens, with workflow agents counted from start to end', async ($, on) => {
+  let listed: unknown[] = []
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 1_800_000_000_000 }))
+  on('agent.list', () => ({ value: listed as never }))
+  on('agent.spawn', () => ({ model: 'sonnet', agentId: 'wf-1' }) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.start', (_, e) => e as never)
+  on('turn.complete', (_, e) => ({ ...(e as object), text: '' }) as never)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const settle = async () => {
+    for (let i = 0; i < 200; i++) await Promise.resolve()
+  }
+
+  let ui = await $.ui.mount(PANE_AT(120))
+  expect(await ui.find({ type: 'Text', text: /^0 active · 0 workflows$/ })).toBeDefined()
+  expect((await ui.find({ key: 'sec-agents' }))?.text).toMatch(/▸ Agents working \(0\)/)
+  await ui.unmount()
+
+  // Two subagents running, one finished; then a workflow starts an agent of its own.
+  listed = [
+    { id: 'a1', description: 'Find the login files', type: 'file-finder', taskStatus: 'running' },
+    { id: 'a2', name: 'reviewer', description: 'Review the diff', type: 'general-purpose', taskStatus: 'pending' },
+    { id: 'a3', description: 'Old work', type: 'Explore', taskStatus: 'completed' },
+  ]
+  await $.agent.spawn({ tool_use_id: 't1', prompt: 'p', description: 'Build the settings page', subagentType: 'general-purpose', workflow: { runId: 'wf_abc123', agentIndex: 1 } } as never)
+  await settle()
+  ui = await $.ui.mount(PANE_AT(120))
+  expect(await ui.find({ type: 'Text', text: /^3 active · 1 workflow$/ })).toBeDefined()
+  await ui.press({ key: 'sec-agents' })
+  await settle()
+  await ui.unmount()
+  ui = await $.ui.mount(PANE_AT(120))
+  expect((await ui.find({ key: 'sec-agents' }))?.text).toMatch(/▾ Agents working \(3\)/)
+  expect(await ui.find({ type: 'Text', text: /Find the login files/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /reviewer/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Build the settings page/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Old work/ })).toBeUndefined() // finished agents are not listed
+  await ui.unmount()
+
+  // The workflow's agent ends its turn; the subagents finish.
+  listed = []
+  await $.turn.complete({ agentId: 'wf-1', answer: 'done', reason: 'answer', turnId: 't9', durationMs: 1, isAborted: false } as never)
+  await settle()
+  ui = await $.ui.mount(PANE_AT(120))
+  expect(await ui.find({ type: 'Text', text: /^0 active · 0 workflows$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /No agent is working right now/ })).toBeDefined()
+  await ui.unmount()
+})

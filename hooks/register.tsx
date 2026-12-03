@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Api, Register } from 'claude-code'
 
-import type { Draft, InsightsTurn, KbFile, KbIndex, KbProject, KbRead, KbState, Settings } from '../types'
+import type { AgentRow, AgentsLive, Draft, InsightsTurn, KbFile, KbIndex, KbProject, KbRead, KbState, Settings } from '../types'
 
 const PANE = 'senior-prompt-engineer'
 const TITLE = 'Senior Prompt Engineer'
@@ -25,6 +25,7 @@ const DEFAULT_SETTINGS: Settings = {
   secOptions: false,
   secChecks: false,
   secProjects: false,
+  secAgents: false,
   model: 'sonnet',
   effort: 'medium',
   quiet: true,
@@ -43,7 +44,7 @@ const EMPTY: Draft = {
 }
 
 const settings = atom({ plugin: 'senior-prompt-engineer', key: 'settings' } as const, DEFAULT_SETTINGS, {
-  shape: 'settings-8',
+  shape: 'settings-9b',
 })
 // Text of the in-between notes Claude wrote next to tool calls, so the chat can hide them.
 const turnActive = atom({ plugin: 'senior-prompt-engineer', key: 'turnActive' } as const, false)
@@ -901,6 +902,39 @@ async function improveOnly($: Api, text: string, isLight = false) {
   }
 }
 
+// ── Agents at work ──
+// Subagents and teammates come from the engine's own list. A workflow's agents are not in that
+// list, so they are counted from their start (agent.spawn carries the run's id) to the end of
+// their turn. An entry that never reports an end is dropped after 45 minutes.
+const EMPTY_AGENTS: AgentsLive = { rows: [], workflows: 0 }
+const agentsLive = atom({ plugin: 'senior-prompt-engineer', key: 'agents' } as const, EMPTY_AGENTS, { shape: 'agents-1' })
+const wfAgents = new Map<string, { row: AgentRow; runId: string; since: number }>()
+
+async function refreshAgents($: Api) {
+  try {
+    const rows: AgentRow[] = []
+    try {
+      for (const a of await $.agent.list()) {
+        if (a.taskStatus !== 'running' && a.taskStatus !== 'pending') continue
+        rows.push({ id: a.id, name: String(a.name ?? a.description ?? a.type ?? 'agent').slice(0, 70), type: String(a.type ?? 'agent'), isWorkflow: false })
+      }
+    } catch {}
+    const now = await $.clock.now().catch(() => 0)
+    const runs = new Set<string>()
+    for (const [id, w] of wfAgents) {
+      if (now && now - w.since > 45 * MIN) {
+        wfAgents.delete(id)
+        continue
+      }
+      runs.add(w.runId)
+      if (!rows.some(r => r.id === id)) rows.push(w.row)
+    }
+    const next: AgentsLive = { rows: rows.slice(0, 40), workflows: runs.size }
+    const prev = await read($, agentsLive)
+    if (JSON.stringify(prev) !== JSON.stringify(next)) await update($, agentsLive, (): AgentsLive => next)
+  } catch {}
+}
+
 // ── Closing self-check (optional, off unless turned on in Settings) ──
 // Fires when the user has gone quiet, Claude is not working, the session is not marked done (no
 // title starting with the done mark), and either the cache is cooling down (session-insights'
@@ -967,6 +1001,10 @@ export const register: Register = on => {
         await update($, kbState, (x): KbState => ({ ...x, projects: clean }))
       }
       await refreshKb($)
+    } catch {}
+    try {
+      // Agents come and go between this session's own events: look again every 15 seconds.
+      $.clock.every(15_000, () => void refreshAgents($))
     } catch {}
     try {
       $.clock.every(60_000, async () => {
@@ -1067,11 +1105,28 @@ export const register: Register = on => {
   // Claude finished: only remember the answer for the "What should I ask next?" button. No model call here.
   on('turn.start', async ($, e, next) => {
     if (!e.agentId) await update($, turnActive, () => true)
+    void refreshAgents($)
     return next(e)
   })
 
+  // A workflow's agent starts: counted until its turn ends.
+  on('agent.spawn', async ($, e, next) => {
+    const r = await next(e)
+    try {
+      if (e.workflow && r.agentId) {
+        const since = await $.clock.now().catch(() => 0)
+        const name = String(e.description || `workflow agent ${e.workflow.agentIndex}`).slice(0, 70)
+        wfAgents.set(r.agentId, { row: { id: r.agentId, name, type: String(e.subagentType || 'workflow'), isWorkflow: true }, runId: e.workflow.runId || 'run', since })
+      }
+      void refreshAgents($)
+    } catch {}
+    return r
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
     const out = await next(e)
+    if (e.agentId) wfAgents.delete(e.agentId)
+    void refreshAgents($)
     if (!e.agentId) await update($, turnActive, () => false)
     if (!e.agentId && e.reason === 'answer' && e.answer.trim()) {
       await update($, draft, (x): Draft => ({ ...x, lastAnswer: e.answer.slice(-20000) }))
@@ -1150,6 +1205,7 @@ export const register: Register = on => {
     const s = (await read($, settings)) as Settings
     const d = await read($, draft)
     const k = await read($, kbState)
+    const live = await read($, agentsLive)
     const set = (patch: Partial<Settings>) => () => saveSettings($, patch)
     const current = () => editing ?? d.improved
     const busy = d.status === 'thinking'
@@ -1226,7 +1282,25 @@ export const register: Register = on => {
             {stat('MAIN CHAT', s.improveChat ? 'auto-improved' : 'as written')}
             {stat('PLAYBOOK', s.usePlaybook ? 'on' : 'off')}
             {stat('KNOWLEDGE', !s.kbOn ? 'chat only' : `chat + ${k.info?.name ?? 'KB files'}`)}
+            {stat('AGENTS', `${live.rows.length} active · ${live.workflows} workflow${live.workflows === 1 ? '' : 's'}`)}
           </Box>
+          {section('sec-agents', `Agents working (${live.rows.length})`, s.secAgents, { secAgents: !s.secAgents })}
+          {s.secAgents && (
+            <Box key="agents" flexDirection="column">
+              {live.rows.length === 0 && (
+                <Text size="footnote" color="subtle">No agent is working right now.</Text>
+              )}
+              {live.rows.slice(0, 20).map((a, i) => (
+                <Text key={`ag-${i}`} size="footnote">
+                  {a.isWorkflow ? '⚙ ' : '• '}
+                  {a.name} <Text color="subtle">({a.isWorkflow ? `workflow · ${a.type}` : a.type})</Text>
+                </Text>
+              ))}
+              {live.rows.length > 20 && (
+                <Text size="footnote" color="subtle">and {live.rows.length - 20} more</Text>
+              )}
+            </Box>
+          )}
           {insights}
         </Box>
 

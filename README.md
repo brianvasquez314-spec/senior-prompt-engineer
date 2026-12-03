@@ -40,6 +40,10 @@ Type in the panel's box, then pick one:
 | **Light Edit** | Fixes spelling, structure and order, adds nothing, and sends it at once. The playbook is not used. If the edit fails, nothing is sent. |
 | **What should I ask next?** | After Claude answers, compares the answer with your goal and drafts the follow-up: missing tasks, claims without proof, tests not shown. Runs only when you click it. |
 
+## Agents at work
+
+The header shows **AGENTS**: how many agents are working right now and how many workflows they belong to. Press **Agents working** under it to see their names. Subagents and teammates come from Claude Code's own list; a workflow's agents are counted from the moment they start until their turn ends. The count refreshes every 15 seconds and whenever a turn starts or ends.
+
 ## Settings
 
 | Setting | Default | What it does |

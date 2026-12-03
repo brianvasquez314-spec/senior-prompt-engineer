@@ -15,6 +15,8 @@ export type Settings = {
   secOptions: boolean
   secChecks: boolean
   secProjects: boolean
+  // Whether the list of working agents under the header is open.
+  secAgents: boolean
   model: string
   effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   quiet: boolean
@@ -31,6 +33,9 @@ export type Draft = {
   lastOrigin: string
   lastAnswer: string
 }
+// An agent that is working now: a subagent or teammate, or a workflow's agent.
+export type AgentRow = { id: string; name: string; type: string; isWorkflow: boolean }
+export type AgentsLive = { rows: AgentRow[]; workflows: number }
 // One knowledge file in a project's index: path (relative to the project, or ~/... for the
 // person's own), kind, size in bytes, and its headings or column names.
 export type KbFile = { p: string; k: 'md' | 'csv'; n: number; h: string[] }
@@ -54,6 +59,6 @@ export type InsightsTurn = { at: number; ttlMs: number; model: string; activeMs:
 declare module 'claude-code' {
   interface PluginState {
     'session-insights': { turn: InsightsTurn | null; tick: number }
-    'senior-prompt-engineer': { settings: Shaped<Settings>; draft: Shaped<Draft>; progress: Shaped<string[]>; turnActive: boolean; kb: Shaped<KbState>; selfCheck: { done: boolean; asked: boolean; askedContext?: boolean; lastUserAt: number } }
+    'senior-prompt-engineer': { settings: Shaped<Settings>; draft: Shaped<Draft>; progress: Shaped<string[]>; turnActive: boolean; kb: Shaped<KbState>; agents: Shaped<AgentsLive>; selfCheck: { done: boolean; asked: boolean; askedContext?: boolean; lastUserAt: number } }
   }
 }

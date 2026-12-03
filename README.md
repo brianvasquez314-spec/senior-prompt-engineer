@@ -39,7 +39,7 @@ Type in the panel's box, then pick one:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Engineer | Sonnet | The model that rewrites your prompts. |
+| Engineer | Sonnet 5.5 | The model that rewrites your prompts: Haiku 5.5, Sonnet 5.5, Opus 5.5 or Fable 5.2. |
 | Effort | medium | How hard that model thinks. Higher is slower and uses more of your plan. |
 | Knowledge | off | See "What it reads and sends" below. |
 | Chat | quiet | Quiet hides tool rows and the short notes Claude writes between tool calls, leaving your messages and the final answers. Full shows everything. |

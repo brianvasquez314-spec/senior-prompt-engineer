@@ -8,10 +8,10 @@ const TITLE = 'Senior Prompt Engineer'
 
 // Who improves your prompts. Full ids, so the pick is exact.
 const MODELS: Record<string, { id: string; label: string; note: string }> = {
-  haiku: { id: 'claude-haiku-5-5', label: 'Haiku', note: 'fastest · cheapest' },
-  sonnet: { id: 'claude-sonnet-5-5', label: 'Sonnet', note: 'balanced' },
-  opus: { id: 'claude-opus-5-5', label: 'Opus', note: 'deep · costly' },
-  fable: { id: 'claude-fable-5-2', label: 'Fable', note: 'strongest · most costly' },
+  haiku: { id: 'claude-haiku-5-5', label: 'Haiku 5.5', note: 'fastest · cheapest' },
+  sonnet: { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', note: 'balanced' },
+  opus: { id: 'claude-opus-5-5', label: 'Opus 5.5', note: 'deep · costly' },
+  fable: { id: 'claude-fable-5-2', label: 'Fable 5.2', note: 'strongest · most costly' },
 }
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
@@ -901,27 +901,9 @@ export const register: Register = on => {
             onSelect={v => void saveSettings($, { quiet: v === 'quiet' })}
           />
           {check('chk-chat', s.improveChat, 'Also improve what I type in the main chat', { improveChat: !s.improveChat })}
-          <Text size="footnote" color="subtle">
-            {s.improveChat
-              ? 'On: main chat messages are improved and sent without a review. If improving fails, your original is sent.'
-              : 'Off: the main chat is never touched. Use the buttons above to improve a prompt.'}
-          </Text>
           {check('chk-playbook', s.usePlaybook, 'Use the prompt engineer playbook', { usePlaybook: !s.usePlaybook })}
-          <Text size="footnote" color="subtle">
-            {s.usePlaybook
-              ? 'On: prompts follow the playbook file shipped with this mod (skills/prompt-engineering/SKILL.md). Edit that file to change the style.'
-              : 'Off: only the short built-in instructions are used.'}
-          </Text>
           {check('chk-strict', s.strictImprove, 'Improve the text you sent (no inspiration or extra things)', { strictImprove: !s.strictImprove })}
-          <Text size="footnote" color="subtle">
-            {s.strictImprove ? 'On: only spelling, structure and order are fixed. The playbook is not used.' : 'Off: the full senior prompt engineer rewrite.'}
-          </Text>
           {check('chk-autoclose', s.autoClose, 'Ask Claude to wrap up when I go quiet', { autoClose: !s.autoClose })}
-          <Text size="footnote" color="subtle">
-            {s.autoClose
-              ? 'On: after 3 quiet minutes, if the cache is about to expire or context has passed 50%, one wrap-up message is sent for you. It uses a turn.'
-              : 'Off: nothing is ever sent on its own.'}
-          </Text>
           <Text size="footnote" color="subtle">Effort: how hard it thinks. Higher is better, slower and uses more of your plan.</Text>
         </Box>
 

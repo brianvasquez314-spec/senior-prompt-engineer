@@ -1,10 +1,10 @@
 # Senior Prompt Engineer
 
-A panel for Claude Code that sits beside the chat. You type a rough request, a second model rewrites it into a clear prompt (numbered tasks, acceptance criteria, a closing report), and you decide what gets sent: the improved version, your edit of it, or your original.
+A panel for **Claude Code Desktop** (the Code tab of the Claude desktop app) that sits beside the chat. You type a rough request, a second model rewrites it into a clear prompt (numbered tasks, acceptance criteria, a closing report), and you decide what gets sent: the improved version, your edit of it, or your original.
 
 <p align="center"><img src="docs/panel.png" alt="The Senior Prompt Engineer panel: a box to type a prompt, buttons to improve it, and the settings" width="520"></p>
 
-It is a mod: a Claude Code plugin made of one hooks module. Nothing runs outside Claude Code, and there are no accounts or keys to set up.
+It is built and tested for Claude Code Desktop users. It is a mod: a Claude Code plugin made of one hooks module. Nothing runs outside Claude Code, and there are no accounts or keys to set up.
 
 ## Install
 
@@ -32,8 +32,8 @@ Type in the panel's box, then pick one:
 | --- | --- |
 | **Enter** | Sends exactly what you typed. No model call. |
 | **Improve & Review** | Rewrites your text and shows it in the box. Nothing is sent until you press **Approve & send**. You can edit it first, add notes, send your original instead, or discard it. |
-| **Light Edit** | A light edit: fixes spelling, structure and order, and adds nothing. Shown in the box for your review, like Improve & Review. The playbook is not used. |
 | **Send Improved (no review)** | Rewrites your text and sends it at once. If the rewrite fails, nothing is sent. |
+| **Light Edit** | Fixes spelling, structure and order, adds nothing, and sends it at once. The playbook is not used. If the edit fails, nothing is sent. |
 | **What should I ask next?** | After Claude answers, compares the answer with your goal and drafts the follow-up: missing tasks, claims without proof, tests not shown. Runs only when you click it. |
 
 ## Settings

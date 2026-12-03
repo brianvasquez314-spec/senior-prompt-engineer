@@ -361,7 +361,7 @@ test('the buttons sit in one row; Add as new lines only shows once an improved p
   await ui.unmount()
 })
 
-test('the light-edit button fixes spelling/structure/order only, shows it for review, and saves no setting', async ($, on) => {
+test('the light-edit button fixes spelling/structure/order only, sends it at once, and saves no setting', async ($, on) => {
   const systems: string[] = []
   const submitted: string[] = []
   const saved: unknown[] = []
@@ -398,15 +398,20 @@ test('the light-edit button fixes spelling/structure/order only, shows it for re
   await run('improve')
   expect(systems[0]).toMatch(/senior prompt engineer/)
 
-  // The light-edit button: copy-editor rules only, shown in the box, nothing sent, nothing saved.
+  expect(submitted).toEqual([]) // Improve & Review never sends
+
+  // The light-edit button: copy-editor rules only, sent at once with no review, nothing saved.
   await run('improve-light')
   expect(systems[1]).toMatch(/copy editor/)
   expect(systems[1]).toMatch(/Do NOT add anything/)
+  expect(submitted).toEqual(['FIXED'])
   const ui = await $.ui.mount(PANE_AT(70))
-  expect(((await ui.find({ key: 'improved' }))?.props as { value?: string }).value).toBe('FIXED')
-  expect(((await ui.find({ key: 'improved' }))?.props as { submitLabel?: string }).submitLabel).not.toBe('improve')
+  expect(await ui.find({ key: 'approve' })).toBeUndefined() // nothing left waiting for review
+  // It is the last of the three buttons.
+  const row = (await ui.find({ key: 'actions' })) as { children?: Array<{ key?: string }> } | undefined
+  const keys = (row?.children ?? []).map(c => c.key).filter(k => k && k.startsWith('improve'))
+  if (keys.length) expect(keys).toEqual(['improve', 'improve-send', 'improve-light'])
   await ui.unmount()
-  expect(submitted).toEqual([])
   expect(saved.filter(x => JSON.stringify(x).includes('strictImprove'))).toEqual([])
 })
 

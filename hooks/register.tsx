@@ -370,13 +370,14 @@ async function askNext($: Api) {
   }
 }
 
-// "Improve and send": improves the box's text and sends it at once, whatever the mode. The mode is not changed.
-async function improveAndSend($: Api, text: string) {
+// "Send Improved" and "Light Edit": improve the box's text and send it at once, with no review.
+// isLight is the copy-editor pass. If improving fails, nothing is sent.
+async function improveAndSend($: Api, text: string, isLight = false) {
   if (running || !text.trim()) return
   running = true
   try {
     await update($, draft, (x): Draft => ({ ...x, status: 'thinking', message: '' }))
-    const better = await improveFirst($, text)
+    const better = await improveFirst($, text, isLight)
     if (!better) {
       editing = undefined
       await update($, draft, (x): Draft => ({
@@ -806,21 +807,6 @@ export const register: Register = on => {
                 {busy || running ? 'Working...' : 'Improve & Review'}
               </Button>
               <Button
-                key="improve-light"
-                variant="secondary"
-                dimColor={busy || running}
-                onPress={() => {
-                  const text = (editing ?? (hasDraft ? d.improved : '')).trim()
-                  if (busy || running || !text) {
-                    if (!text) void update($, draft, (x): Draft => ({ ...x, message: 'Nothing to improve: type a prompt first.' }))
-                    return
-                  }
-                  void improveOnly($, text, true)
-                }}
-              >
-                {busy || running ? 'Working...' : 'Light Edit'}
-              </Button>
-              <Button
                 key="improve-send"
                 variant="secondary"
                 dimColor={busy || running}
@@ -834,6 +820,21 @@ export const register: Register = on => {
                 }}
               >
                 {busy || running ? 'Working...' : 'Send Improved (no review)'}
+              </Button>
+              <Button
+                key="improve-light"
+                variant="secondary"
+                dimColor={busy || running}
+                onPress={() => {
+                  const text = (editing ?? (hasDraft ? d.improved : '')).trim()
+                  if (busy || running || !text) {
+                    if (!text) void update($, draft, (x): Draft => ({ ...x, message: 'Nothing to send: type a prompt first.' }))
+                    return
+                  }
+                  void improveAndSend($, text, true)
+                }}
+              >
+                {busy || running ? 'Working...' : 'Light Edit'}
               </Button>
               {d.lastAnswer !== '' && !working && (<Button
                 key="ask-next"

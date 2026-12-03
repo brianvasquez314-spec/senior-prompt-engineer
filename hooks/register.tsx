@@ -1279,10 +1279,9 @@ export const register: Register = on => {
           </Box>
           <Box flexDirection="row" gap={3} flexWrap="wrap">
             {stat('ENGINEER', `${model.label} · ${effort}`)}
-            {stat('MAIN CHAT', s.improveChat ? 'auto-improved' : 'as written')}
             {stat('PLAYBOOK', s.usePlaybook ? 'on' : 'off')}
-            {stat('KNOWLEDGE', !s.kbOn ? 'chat only' : `chat + ${k.info?.name ?? 'KB files'}`)}
             {stat('AGENTS', `${live.rows.length} active · ${live.workflows} workflow${live.workflows === 1 ? '' : 's'}`)}
+            {stat('KNOWLEDGE', !s.kbOn ? 'chat only' : `chat + ${k.info?.name ?? 'KB files'}`)}
           </Box>
           {section('sec-agents', `Agents working (${live.rows.length})`, s.secAgents, { secAgents: !s.secAgents })}
           {s.secAgents && (

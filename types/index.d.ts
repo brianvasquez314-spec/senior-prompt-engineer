@@ -5,8 +5,12 @@ export type Settings = {
   usePlaybook: boolean
   // Send one wrap-up message when the user goes quiet and the cache or context calls for it.
   autoClose: boolean
-  // Where knowledge comes from: 'none' (chat text only), 'auto' (the session's folder) or a project folder's full path.
+  // Whether the coach also gets the project's rules and files.
+  kbOn: boolean
+  // Which project: 'auto' (the session's folder) or a project folder's full path.
   kbProject: string
+  // Add a line to what the person sends asking for a status list of every request so far.
+  listRequests: boolean
   model: string
   effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   quiet: boolean
@@ -37,6 +41,8 @@ export type KbState = {
   pins: string[]
   skips: string[]
   busy: string
+  // What Find my projects or Add a folder last said.
+  note: string
 }
 // The record the optional session-insights mod keeps (read-only here).
 export type InsightsTurn = { at: number; ttlMs: number; model: string; activeMs: number }

@@ -51,19 +51,20 @@ Type in the panel's box, then pick one:
 | Also improve what I type in the main chat | off | On: messages typed in the normal chat box are rewritten and sent without a review. If the rewrite fails, your original is sent. |
 | Use the prompt engineer playbook | on | Adds the playbook in `skills/prompt-engineering/SKILL.md` to the rewriting model's instructions. Edit that file to change how prompts are written. |
 | Ask Claude to wrap up when I go quiet | off | See "The wrap-up message" below. |
+| Ask Claude to list my requests & status | off | Adds one line to each message you send (from the chat or the panel) asking Claude to end its answer with every request you have made in the session and its status: done, in progress, pending or blocked. The line is visible in your message. |
 
 Settings are saved and apply to every session.
 
 ## Knowledge: your project's rules and files
 
-Turn it on by choosing something other than "Chat text only" in the Knowledge setting:
+Set **Knowledge** to "Chat + KB files", and choose which project it reads in the **Project** list at the end of Settings (choosing a project turns Knowledge on):
 
 - **This session's folder (automatic)**: the folder the session was opened in.
-- **A named project**: press **Find my projects** to list the folders you have used Claude Code in that have a `CLAUDE.md`, plus any project your main `~/.claude/CLAUDE.md` points to, or type any folder's full path in "Add a project folder" (a USB or synced cloud folder works, as long as it is a folder on this computer).
+- **A named project**: press **Find my projects** to list the folders you have used Claude Code in that have a `CLAUDE.md`, plus every folder your main `~/.claude/CLAUDE.md` points to, or type any folder's full path in "Add a project folder" (a USB or synced cloud folder works, as long as it is a folder on this computer).
 
 How it works:
 
-1. **Scan.** The mod lists every `.md` and `.csv` file in the project, subfolders included, plus your skills and your global `~/.claude/CLAUDE.md`. For each it notes the headings (md), the description (skills) or the column names (csv). Hidden folders, `node_modules`, build output and the like are skipped; the list stops at 400 files. The scan is redone after a day, or when you press **Scan files**.
+1. **Scan.** The mod lists every `.md` and `.csv` file in the project, subfolders included, plus your skills and your global `~/.claude/CLAUDE.md`. For each it notes the headings (md), the description (skills) or the column names (csv). Hidden folders, `node_modules`, build output and the like are skipped, and so is any folder or file whose name says it holds secrets (credentials, passwords, tokens, keys, `.env`); the list stops at 400 files. The scan is redone after a day, or when you press **Scan files**.
 2. **Pick.** For each prompt, the rewriting model is shown your prompt and that list, and names the files that apply (at most 8). A small knowledge base (under 30,000 characters) skips this step and is sent whole.
 3. **Read.** Only the matching sections (md) or rows (csv) of those files are added to the model's instructions, up to 40,000 characters per prompt.
 

@@ -36,7 +36,7 @@ test('the pane draws its title and every setting at phone, tablet and desktop wi
     expect(await ui.find({ key: 'chk-strict' })).toBeUndefined() // the light edit is a button now
     expect((await ui.find({ key: 'improve-light' }))?.text).toMatch(/^Light Edit$/)
     expect(await ui.find({ type: 'Text', text: /PAUSED/ })).toBeUndefined()
-    for (const k of ['sel-model', 'sel-effort', 'sel-kb', 'sel-quiet', 'chk-chat', 'chk-playbook', 'chk-autoclose']) {
+    for (const k of ['sel-model', 'sel-effort', 'sel-kb', 'sel-quiet', 'chk-chat', 'chk-playbook', 'chk-autoclose', 'chk-list', 'sel-project', 'kb-find', 'kb-add']) {
       expect(await ui.find({ key: k })).toBeDefined()
     }
     await ui.unmount()
@@ -454,7 +454,7 @@ test('the box key sends as written: no improve call, available from the start', 
   await ui.unmount()
 })
 
-import { excerpt, headingsOf, indexText, migrateSettings, parsePick, pathsIn, shouldSelfCheck, suggestModel, termsFrom } from './register'
+import { excerpt, headingsOf, indexText, looksSecret, migrateSettings, parsePick, pathsIn, shouldSelfCheck, suggestModel, termsFrom } from './register'
 
 test('closing self-check fires only when idle, not done, and cooling or at 50% context', () => {
   const base = { enabled: true, done: false, asked: false, askedContext: false, working: false, idleMs: 5 * 60_000, cacheLeftMs: 8 * 60_000, contextPct: 20, userTurns: 4 }
@@ -549,9 +549,11 @@ test('settings saved by an older version carry over: "Improved only" becomes the
   // Saved by this version: taken as it is, and a new install gets the defaults (wrap-up off).
   expect(migrateSettings({ improveChat: false, autoClose: false })).toEqual({ improveChat: false, autoClose: false })
   expect(migrateSettings({ strictImprove: true, quiet: false })).toEqual({ quiet: false }) // the old checkbox value is dropped
-  expect(migrateSettings({ useKb: true })).toEqual({ kbProject: 'auto' }) // the old on/off switch
-  expect(migrateSettings({ useKb: false })).toEqual({ kbProject: 'none' })
-  expect(migrateSettings({ useKb: true, kbProject: '/work/shop' })).toEqual({ kbProject: '/work/shop' })
+  expect(migrateSettings({ useKb: true })).toEqual({ kbOn: true, kbProject: 'auto' }) // the old on/off switch
+  expect(migrateSettings({ useKb: false })).toEqual({ kbOn: false, kbProject: 'auto' })
+  expect(migrateSettings({ kbProject: 'none' })).toEqual({ kbOn: false, kbProject: 'auto' }) // 0.3.0-0.3.1: one value for both
+  expect(migrateSettings({ kbProject: '/work/shop' })).toEqual({ kbOn: true, kbProject: '/work/shop' })
+  expect(migrateSettings({ kbOn: false, kbProject: '/work/shop' })).toEqual({ kbOn: false, kbProject: '/work/shop' })
   expect(migrateSettings(undefined)).toEqual({})
 })
 
@@ -825,7 +827,7 @@ test('Find my projects: folders Claude was used in and folders the main CLAUDE.m
   await ui.unmount()
   expect((stored.settings as { kbProject: string }).kbProject).toBe('auto') // refused: nothing changed
   ui = await $.ui.mount(PANE_AT(120))
-  expect(await ui.find({ type: 'Text', text: /Not added: that is not a folder/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Not added: "not a path" is not a folder/ })).toBeDefined()
   await ui.input({ key: 'kb-add', text: '/work/shop/docs/', kind: 'submit' })
   for (let i = 0; i < 600; i++) await Promise.resolve()
   await ui.unmount()
@@ -844,13 +846,70 @@ test('Find my projects and Add a folder are there even while Knowledge is on Cha
   const ui = await $.ui.mount(PANE_AT(70))
   expect(await ui.find({ key: 'kb-find' })).toBeDefined()
   expect(await ui.find({ key: 'kb-add' })).toBeDefined()
-  expect(await ui.find({ key: 'kb-scan' })).toBeUndefined() // nothing to scan until a project is chosen
+  expect(await ui.find({ key: 'sel-project' })).toBeDefined()
+  expect(await ui.find({ key: 'kb-scan' })).toBeUndefined() // nothing to scan while Knowledge is off
+  // The add button with an empty box says what to do instead of doing nothing.
+  await ui.input({ key: 'kb-add', text: '', kind: 'submit' })
+  for (let i = 0; i < 100; i++) await Promise.resolve()
+  await ui.unmount()
+  const again = await $.ui.mount(PANE_AT(70))
+  expect(await again.find({ type: 'Text', text: /Type the folder's full path/ })).toBeDefined()
+  await again.unmount()
+  return
   await ui.unmount()
 })
 
 test('paths named in a rules file: backticks keep spaces, ~ is home, the mod\'s own folders and short paths are left out', () => {
-  expect(pathsIn('Use `~/Documents/Shop App/CLAUDE.md`, see /work/blog/posts. Not `~/.claude/skills`, not /tmp, not `npm run build`.', '/home/me')).toEqual([
+  expect(pathsIn('Use `~/Documents/Shop App/CLAUDE.md`, see /work/blog/posts. Not `~/.claude/skills`, not /tmp, not `npm run build`, never `~/Documents/Credentials-Registry/keys.csv`.', '/home/me')).toEqual([
     '/home/me/Documents/Shop App/CLAUDE.md',
     '/work/blog/posts',
   ])
+})
+
+test('"list my requests" adds one line to what the person sends, from the chat or the panel, and to nothing automatic', async ($, on) => {
+  const seen = { calls: 0, systems: [] as string[] }
+  const sent: string[] = []
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: { listRequests: true } } : { value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('model.complete', () => {
+    seen.calls++
+    return { value: { isAnswered: true, text: 'IMPROVED', usage: {} } as never }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const typed = (await $.prompt.submit({ text: 'fix the login button' } as never)).text
+  expect(typed).toMatch(/^fix the login button\n\n\(After your answer, list every request/)
+  expect(typed).toMatch(/list or a table/)
+  // Automatic messages are left alone.
+  for (const [text, kind] of [['<task-notification>done</task-notification>', 'unclassified'], ['run the task', 'scheduled-trigger'], ['from another mod', 'plugin']] as const) {
+    expect((await $.prompt.submit({ text, origin: { kind } } as never)).text).toBe(text)
+  }
+  // Sent from the panel's box: the line is added once.
+  sent.length = 0
+  const ui = await $.ui.mount(PANE_AT(70))
+  await ui.input({ key: 'improved', text: 'ship it', kind: 'submit' })
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+  await ui.unmount()
+  const last = sent[sent.length - 1] as string
+  expect(last).toMatch(/^ship it\n\n\(After your answer, list every request/)
+  expect(last.split('list every request').length).toBe(2)
+  expect(seen.calls).toBe(0) // no model call: it is only a line of text
+})
+
+test('off by default: nothing is added to a message', async ($, on) => {
+  const seen = { calls: 0, systems: [] as string[] }
+  chatSetup(on, () => undefined, seen)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect((await $.prompt.submit({ text: 'fix the login button' } as never)).text).toBe('fix the login button')
+})
+
+test('names that say "secrets" are never knowledge', () => {
+  for (const n of ['Credentials-Registry', 'api_keys.csv', 'passwords.md', '.env.local', 'secrets', 'tokens.csv']) expect(looksSecret(n)).toBe(true)
+  for (const n of ['docs', 'rules.md', 'keyword-research.csv', 'monkeys.md']) expect(looksSecret(n)).toBe(false)
 })

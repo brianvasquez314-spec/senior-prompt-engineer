@@ -19,7 +19,9 @@ const DEFAULT_SETTINGS: Settings = {
   improveChat: false,
   usePlaybook: true,
   autoClose: false,
-  kbProject: 'none',
+  kbOn: false,
+  kbProject: 'auto',
+  listRequests: false,
   model: 'sonnet',
   effort: 'medium',
   quiet: true,
@@ -38,7 +40,7 @@ const EMPTY: Draft = {
 }
 
 const settings = atom({ plugin: 'senior-prompt-engineer', key: 'settings' } as const, DEFAULT_SETTINGS, {
-  shape: 'settings-6',
+  shape: 'settings-7',
 })
 // Text of the in-between notes Claude wrote next to tool calls, so the chat can hide them.
 const turnActive = atom({ plugin: 'senior-prompt-engineer', key: 'turnActive' } as const, false)
@@ -48,6 +50,8 @@ const progress = atom({ plugin: 'senior-prompt-engineer', key: 'progress' } as c
 // Panel-side state that needs no redraw: notes typed, and whether a button's work is running.
 let notesText = ''
 let running = false
+// The folder path being typed in "Add a project folder".
+let addText = ''
 const norm = (t: string) => t.replace(/\s+/g, ' ').trim()
 const draft = atom({ plugin: 'senior-prompt-engineer', key: 'draft' } as const, EMPTY, { shape: 'draft-3' })
 
@@ -60,7 +64,17 @@ export function migrateSettings(saved: unknown): Partial<Settings> {
   // useKb was an on/off switch until 0.2.6: on reads the session's folder, as "Automatic" does now.
   const { mode, strictImprove: _old, useKb, ...rest } = saved as Record<string, unknown>
   const out = rest as Partial<Settings>
-  if (out.kbProject === undefined && useKb !== undefined) out.kbProject = useKb === true ? 'auto' : 'none'
+  // Until 0.3.1 one value held both "is knowledge on" and "which project" ('none' was off).
+  if (out.kbOn === undefined) {
+    if (out.kbProject === 'none') {
+      out.kbOn = false
+      out.kbProject = 'auto'
+    } else if (out.kbProject !== undefined) out.kbOn = true
+    else if (useKb !== undefined) {
+      out.kbOn = useKb === true
+      out.kbProject = 'auto'
+    }
+  }
   if (mode !== undefined) {
     if (out.improveChat === undefined) out.improveChat = mode === 'rewrite'
     if (out.autoClose === undefined) out.autoClose = true
@@ -128,7 +142,7 @@ async function playbook($: Api): Promise<string> {
 async function ask($: Api, task: string, base: string = COACH, query = ''): Promise<string | undefined> {
   try {
     const s = (await read($, settings)) as Settings
-    const kb = base === COACH && query && s.kbProject !== 'none' ? await knowledge($, query) : ''
+    const kb = base === COACH && query && s.kbOn ? await knowledge($, query) : ''
     // The copy-editor (strict) step never gets the playbook: it must add nothing.
     const pb = base === COACH && s.usePlaybook ? await playbook($) : ''
     const withPb = pb ? `${base}\n\nPLAYBOOK (how to write the prompt):\n${pb}` : base
@@ -198,8 +212,11 @@ const KB_FILE_BUDGET = 9000 // characters of one file per prompt
 const KB_ALL_UNDER = 30000 // a knowledge base this small is sent whole, with no picking step
 const KB_STALE_MS = 24 * 60 * 60_000
 
-const EMPTY_KB: KbState = { projects: [], info: null, read: [], pins: [], skips: [], busy: '' }
-const kbState = atom({ plugin: 'senior-prompt-engineer', key: 'kb' } as const, EMPTY_KB, { shape: 'kb-1' })
+const EMPTY_KB: KbState = { projects: [], info: null, read: [], pins: [], skips: [], busy: '', note: '' }
+const kbState = atom({ plugin: 'senior-prompt-engineer', key: 'kb' } as const, EMPTY_KB, { shape: 'kb-2' })
+
+// Folders and files whose name says they hold secrets are never listed, scanned or read.
+export const looksSecret = (name: string) => /credential|secret|password|passwd|token|api[-_ ]?key|private[-_ ]?key|keychain|llavero|vault|\.env(\.|$)|\.pem$|id_rsa/i.test(name)
 
 const baseName = (p: string) => p.replace(/\/+$/, '').split('/').pop() || p
 const storeKey = (kind: string, root: string) => `${kind}:${root.replace(/[^A-Za-z0-9]+/g, '_').slice(-90)}:${root.length}`
@@ -357,13 +374,13 @@ async function scanProject($: Api, root: string): Promise<KbIndex> {
     for (const f of entries) {
       const rel = at.rel ? `${at.rel}/${f.name}` : f.name
       if (f.kind === 'dir') {
-        const hidden = f.name.startsWith('.') && f.name !== '.claude'
+        const hidden = (f.name.startsWith('.') && f.name !== '.claude') || looksSecret(f.name)
         if (!hidden && !KB_SKIP_DIRS.has(f.name.toLowerCase()) && at.depth < KB_MAX_DEPTH) {
           queue.push({ dir: `${at.dir}/${f.name}`, rel, depth: at.depth + 1 })
         }
       } else if (f.kind === 'file' && f.size > 0) {
         const k = /\.csv$/i.test(f.name) ? 'csv' : /\.md$/i.test(f.name) ? 'md' : undefined
-        if (!k) continue
+        if (!k || looksSecret(f.name)) continue
         if (found.length >= KB_MAX_FILES) {
           isCut = true
           break
@@ -409,7 +426,7 @@ async function scanProject($: Api, root: string): Promise<KbIndex> {
 const absOf = (root: string, home: string, p: string) => (p.startsWith('~/') ? `${home}/${p.slice(2)}` : `${root}/${p}`)
 
 async function kbRoot($: Api, s: Settings): Promise<string> {
-  if (s.kbProject === 'none') return ''
+  if (!s.kbOn) return ''
   if (s.kbProject !== 'auto') return s.kbProject
   try {
     return String(await $.session.cwd())
@@ -507,7 +524,7 @@ export function pathsIn(text: string, home: string): string[] {
     let p = raw.trim().replace(/[.,;:)\]]+$/, '').replace(/\/+$/, '')
     if (p.startsWith('~/')) p = `${home}/${p.slice(2)}`
     if (!p.startsWith('/') || p.split('/').length < 4 || p.length > 300) return
-    if (p === home || p.startsWith(`${home}/.claude`) || /[*<>|]/.test(p)) return
+    if (p === home || p.startsWith(`${home}/.claude`) || /[*<>|]/.test(p) || looksSecret(p)) return
     out.add(p)
   }
   for (const m of text.matchAll(/`((?:~\/|\/)[^`\n]+)`/g)) add(m[1] ?? '')
@@ -515,24 +532,40 @@ export function pathsIn(text: string, home: string): string[] {
   return [...out].slice(0, 60)
 }
 
-// The project a named path belongs to: the nearest folder at or above it that has a CLAUDE.md.
+// The project a named path belongs to: the nearest folder at or above it that has a CLAUDE.md;
+// with none, the folder itself (or the folder a named file is in).
 async function projectOf($: Api, path: string, home: string): Promise<string | undefined> {
   let at = path
   for (let i = 0; i < 5; i++) {
-    if (!at || at === '/' || at === home || at.split('/').length < 3) return undefined
+    if (!at || at === '/' || at === home || at.split('/').length < 3) break
     try {
       if (await $.fs.exists(`${at}/CLAUDE.md`)) return at
     } catch {}
     at = at.slice(0, at.lastIndexOf('/'))
   }
+  if (await isFolder($, path)) return path
+  const parent = path.slice(0, path.lastIndexOf('/'))
+  if (/\.[A-Za-z0-9]{1,5}$/.test(path) && parent !== home && parent.split('/').length >= 4 && (await isFolder($, parent))) return parent
   return undefined
+}
+
+async function isFolder($: Api, path: string): Promise<boolean> {
+  try {
+    return (await $.fs.stat(path)).kind === 'dir'
+  } catch {}
+  try {
+    await $.fs.list(path)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // Projects are found two ways, both on this machine only: folders the person has used Claude
 // Code in that carry a CLAUDE.md (Claude's own list), and folders their main ~/.claude/CLAUDE.md
 // points to. Folders added by hand are kept.
 async function findProjects($: Api) {
-  await update($, kbState, (x): KbState => ({ ...x, busy: 'Looking for projects…' }))
+  await update($, kbState, (x): KbState => ({ ...x, note: 'Looking for projects…' }))
   const found: KbProject[] = []
   try {
     const home = await kbHome($)
@@ -540,7 +573,7 @@ async function findProjects($: Api) {
     const paths = Object.keys((JSON.parse(raw) as { projects?: Record<string, unknown> }).projects ?? {})
     for (const p of paths) {
       if (found.length >= 40) break
-      if (p === home || p === '/' || /\/(worktrees|scratch-workspaces)\//.test(p) || /\/\.claude(\/|$)/.test(p)) continue
+      if (p === home || p === '/' || /\/(worktrees|scratch-workspaces)\//.test(p) || /\/\.claude(\/|$)/.test(p) || looksSecret(p)) continue
       try {
         if (await $.fs.exists(`${p}/CLAUDE.md`)) found.push({ path: p, name: baseName(p) })
       } catch {}
@@ -563,7 +596,7 @@ async function saveProjects($: Api, add: KbProject[], isFound = false) {
     const byPath = new Map(x.projects.map(p => [p.path, p]))
     for (const p of add) if (!byPath.has(p.path)) byPath.set(p.path, p)
     const projects = [...byPath.values()].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 60)
-    return { ...x, projects, busy: isFound ? `Found ${add.length} project${add.length === 1 ? '' : 's'}: pick one in the Knowledge list above.` : '' }
+    return { ...x, projects, note: isFound ? `Found ${add.length} project${add.length === 1 ? '' : 's'}: choose one in the Project list above.` : '' }
   })
   try {
     await $.store.set('kbProjects', next.projects)
@@ -571,19 +604,25 @@ async function saveProjects($: Api, add: KbProject[], isFound = false) {
 }
 
 async function addProject($: Api, typed: string) {
-  let path = typed.trim().replace(/\/+$/, '')
-  if (!path) return
-  if (path.startsWith('~/')) path = `${await kbHome($)}/${path.slice(2)}`
-  let isDir = false
-  try {
-    isDir = (await $.fs.stat(path)).kind === 'dir'
-  } catch {}
-  if (!path.startsWith('/') || !isDir) {
-    await update($, kbState, (x): KbState => ({ ...x, busy: 'Not added: that is not a folder on this computer. Use its full path.' }))
+  let path = typed.trim().replace(/^["'`]|["'`]$/g, '').replace(/\/+$/, '')
+  if (!path) {
+    await update($, kbState, (x): KbState => ({ ...x, note: "Type the folder's full path in the box first, for example ~/Documents/my-project." }))
     return
   }
+  if (path === '~') path = await kbHome($)
+  if (path.startsWith('~/')) path = `${await kbHome($)}/${path.slice(2)}`
+  if (looksSecret(path)) {
+    await update($, kbState, (x): KbState => ({ ...x, note: 'Not added: that folder looks like it holds passwords or keys, which are never read.' }))
+    return
+  }
+  if (!path.startsWith('/') || !(await isFolder($, path))) {
+    await update($, kbState, (x): KbState => ({ ...x, note: `Not added: "${path.slice(0, 80)}" is not a folder this computer can open. Use its full path.` }))
+    return
+  }
+  addText = ''
   await saveProjects($, [{ path, name: baseName(path) }])
-  await saveSettings($, { kbProject: path })
+  await saveSettings($, { kbProject: path, kbOn: true })
+  await update($, kbState, (x): KbState => ({ ...x, note: `Added ${baseName(path)} and chose it.` }))
   await refreshKb($, true)
 }
 
@@ -663,6 +702,10 @@ async function knowledge($: Api, query: string): Promise<string> {
 async function send($: Api, text: string, isNewGoal: boolean) {
   if (!text.trim()) return
   editing = undefined
+  try {
+    const s = (await read($, settings)) as Settings
+    if (s.listRequests && !text.includes(LIST_REQUESTS)) text = `${text}\n\n${LIST_REQUESTS}`
+  } catch {}
   const r = await $.prompt.submit({ text, asUser: true })
   if (r.drop !== undefined) {
     await update($, draft, (x): Draft => ({ ...x, status: 'error', message: `Not sent: ${r.drop}` }))
@@ -890,6 +933,10 @@ export function shouldSelfCheck(x: {
   return cooling || (x.contextPct >= 50 && !x.askedContext)
 }
 
+// "Ask Claude to list my requests": one line added to what the person sends, so every answer
+// ends with a firm status of everything asked in the session.
+const LIST_REQUESTS = '(After your answer, list every request I have made in this session with its status: done, in progress, pending or blocked. Use a list or a table, whichever reads better.)'
+
 // Text framed as a tag or a bracketed notice is an automation's, never a person's typing.
 const looksAutomated = (t: string) => /^\s*(<[a-z][\w-]*[\s>]|\[[^\]\n]{0,80}\bautomatically\b)/i.test(t)
 
@@ -1000,6 +1047,10 @@ export const register: Register = on => {
           active: true,
           message: better ? 'Last message was improved and sent.' : `Not improved: ${lastError}`,
         }))
+      }
+      // The person's own typed messages only; what the panel sends gets the line in send().
+      if (s.listRequests && typed && !e.isMeta && !e.command && text.trim() && !looksAutomated(e.text) && !text.includes(LIST_REQUESTS)) {
+        text = `${text}\n\n${LIST_REQUESTS}`
       }
     } catch {
       text = e.text
@@ -1162,7 +1213,7 @@ export const register: Register = on => {
             {stat('ENGINEER', `${model.label} · ${effort}`)}
             {stat('MAIN CHAT', s.improveChat ? 'auto-improved' : 'as written')}
             {stat('PLAYBOOK', s.usePlaybook ? 'on' : 'off')}
-            {stat('KNOWLEDGE', s.kbProject === 'none' ? 'chat only' : `chat + ${k.info?.name ?? 'KB files'}`)}
+            {stat('KNOWLEDGE', !s.kbOn ? 'chat only' : `chat + ${k.info?.name ?? 'KB files'}`)}
           </Box>
           {insights}
         </Box>
@@ -1365,18 +1416,14 @@ export const register: Register = on => {
           <Select
             key="sel-kb"
             label="Knowledge"
-            value={s.kbProject}
+            value={s.kbOn ? 'on' : 'off'}
             options={[
-              { value: 'none', label: 'Chat text only' },
-              { value: 'auto', label: "Chat + KB files — this session's folder (automatic)" },
-              ...k.projects.map(pr => ({ value: pr.path, label: `Chat + KB files — ${pr.name}` })),
-              ...(s.kbProject !== 'none' && s.kbProject !== 'auto' && !k.projects.some(pr => pr.path === s.kbProject)
-                ? [{ value: s.kbProject, label: `Chat + KB files — ${baseName(s.kbProject)}` }]
-                : []),
+              { value: 'off', label: 'Chat text only' },
+              { value: 'on', label: `Chat + KB files — ${s.kbProject === 'auto' ? "this session's folder" : baseName(s.kbProject)}` },
             ]}
-            onSelect={v => void saveSettings($, { kbProject: v }).then(() => refreshKb($))}
+            onSelect={v => void saveSettings($, { kbOn: v === 'on' }).then(() => refreshKb($))}
           />
-          {s.kbProject !== 'none' && (
+          {s.kbOn && (
             <Box key="kb" flexDirection="column" gap={1}>
               <Text key="kb-status" size="footnote" color="subtle">
                 {k.busy !== ''
@@ -1436,25 +1483,6 @@ export const register: Register = on => {
               )}
             </Box>
           )}
-          {/* Always there, so a project can be found or added before Knowledge is turned on. */}
-          <Box key="kb-projects" flexDirection="column" gap={1}>
-            <Box flexDirection="row" gap={1} flexWrap="wrap" alignItems="center">
-              <Button key="kb-find" variant="secondary" onPress={() => void findProjects($)}>
-                Find my projects
-              </Button>
-              {s.kbProject === 'none' && k.busy !== '' && (
-                <Text size="footnote" color="subtle">{k.busy}</Text>
-              )}
-            </Box>
-            <Input
-              key="kb-add"
-              rows={1}
-              value=""
-              placeholder="Add a project folder (full path), then Enter"
-              onSubmit={v => void addProject($, v)}
-              submitLabel="add"
-            />
-          </Box>
           <Select
             key="sel-quiet"
             label="Chat"
@@ -1468,7 +1496,46 @@ export const register: Register = on => {
           {check('chk-chat', s.improveChat, 'Also improve what I type in the main chat', { improveChat: !s.improveChat })}
           {check('chk-playbook', s.usePlaybook, 'Use the prompt engineer playbook', { usePlaybook: !s.usePlaybook })}
           {check('chk-autoclose', s.autoClose, 'Ask Claude to wrap up when I go quiet', { autoClose: !s.autoClose })}
+          {check('chk-list', s.listRequests, 'Ask Claude to list my requests & status', { listRequests: !s.listRequests })}
           <Text size="footnote" color="subtle">Effort: how hard it thinks. Higher is better, slower and uses more of your plan.</Text>
+          {/* Last in Settings: which project Knowledge reads, and how to find or add one. */}
+          <Box key="kb-projects" flexDirection="column" gap={1}>
+            {label('Projects')}
+            <Select
+              key="sel-project"
+              label="Project"
+              value={s.kbProject}
+              options={[
+                { value: 'auto', label: "This session's folder (automatic)" },
+                ...k.projects.map(pr => ({ value: pr.path, label: pr.name })),
+                ...(s.kbProject !== 'auto' && !k.projects.some(pr => pr.path === s.kbProject)
+                  ? [{ value: s.kbProject, label: baseName(s.kbProject) }]
+                  : []),
+              ]}
+              onSelect={v => void saveSettings($, { kbProject: v, kbOn: true }).then(() => refreshKb($))}
+            />
+            <Text key="kb-count" size="footnote" color="subtle">
+              {k.note !== ''
+                ? k.note
+                : k.projects.length === 0
+                  ? 'No projects listed yet. Press Find my projects, or add a folder below.'
+                  : `${k.projects.length} project${k.projects.length === 1 ? '' : 's'} in the list. Choosing one turns Knowledge on.`}
+            </Text>
+            <Button key="kb-find" variant="secondary" onPress={() => void findProjects($)}>
+              Find my projects
+            </Button>
+            <Input
+              key="kb-add"
+              rows={1}
+              value=""
+              placeholder="Add a project folder (full path), then Enter"
+              onInput={v => {
+                addText = v
+              }}
+              onSubmit={v => void addProject($, v || addText)}
+              submitLabel="add"
+            />
+          </Box>
         </Box>
 
         {/* ── Footer ─────────────────────────────── */}

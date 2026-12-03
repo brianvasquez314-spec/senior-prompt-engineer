@@ -1,6 +1,6 @@
 {
   "name": "senior-prompt-engineer",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "For Claude Code Desktop: a panel beside the chat where a second model rewrites your rough request into a clear prompt before Claude sees it. Review, edit, send, or ask what to do next.",
   "types": "./types/index.d.ts",
   "author": {

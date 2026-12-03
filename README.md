@@ -2,6 +2,8 @@
 
 A panel for Claude Code that sits beside the chat. You type a rough request, a second model rewrites it into a clear prompt (numbered tasks, acceptance criteria, a closing report), and you decide what gets sent: the improved version, your edit of it, or your original.
 
+<p align="center"><img src="docs/panel.png" alt="The Senior Prompt Engineer panel: a box to type a prompt, buttons to improve it, and the settings" width="520"></p>
+
 It is a mod: a Claude Code plugin made of one hooks module. Nothing runs outside Claude Code, and there are no accounts or keys to set up.
 
 ## Install

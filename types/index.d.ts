@@ -32,6 +32,8 @@ export type Draft = {
   active: boolean
   lastOrigin: string
   lastAnswer: string
+  // Counts sends: the text field is drawn as a new one after each, so it comes back empty.
+  gen: number
 }
 // An agent that is working now: a subagent or teammate, or a workflow's agent.
 export type AgentRow = { id: string; name: string; type: string; isWorkflow: boolean }

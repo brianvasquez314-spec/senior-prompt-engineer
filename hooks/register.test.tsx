@@ -329,7 +329,8 @@ test('Add as new lines keeps the text and adds the notes below, with no model ca
   await ui.press({ key: 'append' })
   await ui.unmount()
   ui = await $.ui.mount(PANE_AT(70))
-  expect(((await ui.find({ key: 'improved' }))?.props as { value?: string }).value).toBe('LINE ONE\nLINE TWO')
+  expect(((await ui.find({ key: 'improved-1' }))?.props as { value?: string }).value).toBe('LINE ONE\nLINE TWO')
+  expect(((await ui.find({ key: 'notes-1' }))?.props as { value?: string }).value).toBe('') // the notes field is emptied
   expect(calls).toBe(1) // no extra model call
   await ui.unmount()
 })
@@ -459,6 +460,11 @@ test('the box key sends as written: no improve call, available from the start', 
   await ui.unmount()
   expect(submitted).toEqual(['exactly this'])
   expect(calls).toBe(0)
+  // The box comes back empty: it is drawn as a new field, so the sent text does not stay in it.
+  ui = await $.ui.mount(PANE_AT(70))
+  expect(await ui.find({ key: 'improved' })).toBeUndefined()
+  expect(((await ui.find({ key: 'improved-1' }))?.props as { value?: string }).value).toBe('')
+  await ui.unmount()
 
   // "What should I ask next?" only after the final answer.
   await $.turn.start({ turnId: 't1' } as never)

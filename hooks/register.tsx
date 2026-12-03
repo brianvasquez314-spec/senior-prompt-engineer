@@ -41,6 +41,7 @@ const EMPTY: Draft = {
   active: false,
   lastOrigin: '',
   lastAnswer: '',
+  gen: 0,
 }
 
 const settings = atom({ plugin: 'senior-prompt-engineer', key: 'settings' } as const, DEFAULT_SETTINGS, {
@@ -57,7 +58,7 @@ let running = false
 // The folder path being typed in "Add a project folder".
 let addText = ''
 const norm = (t: string) => t.replace(/\s+/g, ' ').trim()
-const draft = atom({ plugin: 'senior-prompt-engineer', key: 'draft' } as const, EMPTY, { shape: 'draft-3' })
+const draft = atom({ plugin: 'senior-prompt-engineer', key: 'draft' } as const, EMPTY, { shape: 'draft-4' })
 
 // Settings saved by a version before 0.2.0 had a three-way "mode". Only "rewrite" did anything
 // the buttons do not do, so it becomes the improveChat checkbox; the closing self-check was
@@ -722,6 +723,7 @@ async function send($: Api, text: string, isNewGoal: boolean) {
     status: 'idle',
     message: 'Sent to Claude.',
     improved: '',
+    gen: (x.gen ?? 0) + 1,
     active: true,
     goal: isNewGoal ? text : x.goal,
   }))
@@ -1208,6 +1210,8 @@ export const register: Register = on => {
     const live = await read($, agentsLive)
     const set = (patch: Partial<Settings>) => () => saveSettings($, patch)
     const current = () => editing ?? d.improved
+    // A new key after each send: a field keeps what was typed in it until it is drawn as another.
+    const boxKey = `improved${d.gen ? `-${d.gen}` : ''}`
     const busy = d.status === 'thinking'
     const hasDraft = d.status === 'ready' || d.status === 'error'
     const model = MODELS[s.model] ?? { id: s.model, label: s.model, note: '' }
@@ -1281,7 +1285,7 @@ export const register: Register = on => {
             {stat('ENGINEER', `${model.label} · ${effort}`)}
             {stat('PLAYBOOK', s.usePlaybook ? 'on' : 'off')}
             {stat('AGENTS', `${live.rows.length} active · ${live.workflows} workflow${live.workflows === 1 ? '' : 's'}`)}
-            {stat('KNOWLEDGE', !s.kbOn ? 'chat only' : `chat + ${k.info?.name ?? 'KB files'}`)}
+            {stat('KNOWLEDGE', !s.kbOn ? 'off' : (k.info?.name ?? 'on').slice(0, 18))}
           </Box>
           {section('sec-agents', `Agents working (${live.rows.length})`, s.secAgents, { secAgents: !s.secAgents })}
           {s.secAgents && (
@@ -1334,7 +1338,7 @@ export const register: Register = on => {
               </Text>
             )}
             <Input
-              key="improved"
+              key={boxKey}
               rows={hasDraft ? 14 : 4}
               value={hasDraft ? d.improved : ''}
               placeholder={busy ? 'Working… you can keep typing.' : 'Type a prompt, then Enter'}
@@ -1345,7 +1349,7 @@ export const register: Register = on => {
               submitLabel="send as written"
             />
             {hasDraft && (<Input
-              key="notes"
+              key={`notes${d.gen ? `-${d.gen}` : ''}`}
               placeholder="＋ Add notes or dictate them, then Enter to merge…"
               rows={2}
               value=""
@@ -1368,6 +1372,7 @@ export const register: Register = on => {
                     ...x,
                     status: 'ready',
                     improved: merged ?? `${base}\n\nAlso:\n${v}`,
+                    gen: (x.gen ?? 0) + 1,
                     message: merged ? '' : 'Could not merge; your notes were added at the end.',
                   }))
                 } finally {
@@ -1443,7 +1448,7 @@ export const register: Register = on => {
                   const add = notesText.trim()
                   notesText = ''
                   editing = undefined
-                  void update($, draft, (x): Draft => ({ ...x, improved: `${base}\n${add}`, message: '' }))
+                  void update($, draft, (x): Draft => ({ ...x, improved: `${base}\n${add}`, message: '', gen: (x.gen ?? 0) + 1 }))
                 }}
               >
                 Add as new lines
@@ -1464,7 +1469,7 @@ export const register: Register = on => {
                 role="dismiss"
                 onPress={() => {
                   editing = undefined
-                  return update($, draft, (x): Draft => ({ ...EMPTY, lastOrigin: x.lastOrigin, message: 'Discarded.' }))
+                  return update($, draft, (x): Draft => ({ ...EMPTY, lastOrigin: x.lastOrigin, lastAnswer: x.lastAnswer, gen: (x.gen ?? 0) + 1, message: 'Discarded.' }))
                 }}
               >
                 ✕ Discard
@@ -1506,8 +1511,8 @@ export const register: Register = on => {
               label="Knowledge"
               value={s.kbOn ? 'on' : 'off'}
               options={[
-                { value: 'off', label: 'Chat text only' },
-                { value: 'on', label: `Chat + KB files — ${s.kbProject === 'auto' ? "this session's folder" : baseName(s.kbProject)}` },
+                { value: 'off', label: 'Chat only' },
+                { value: 'on', label: 'Chat + KB' },
               ]}
               onSelect={v => void saveSettings($, { kbOn: v === 'on' }).then(() => refreshKb($))}
             />

@@ -61,7 +61,7 @@ Settings are grouped in three sections that start closed: **Options** (the dropd
 
 ## Knowledge: your project's rules and files
 
-Set **Knowledge** to "Chat + KB files", and choose which project it reads in the **Project** list in the Projects section of Settings (choosing a project turns Knowledge on):
+Set **Knowledge** to "Chat + KB", and choose which project it reads in the **Project** list in the Projects section of Settings (choosing a project turns Knowledge on):
 
 - **This session's folder (automatic)**: the folder the session was opened in.
 - **A named project**: press **Find my projects** to list the folders you have used Claude Code in that have a `CLAUDE.md`, plus every folder your main `~/.claude/CLAUDE.md` points to, or type any folder's full path in "Add a project folder" (a USB or synced cloud folder works, as long as it is a folder on this computer).

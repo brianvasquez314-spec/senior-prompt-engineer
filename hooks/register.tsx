@@ -1097,14 +1097,16 @@ async function autopilot($: Api, answer: string) {
     autoFails = 0
     // The person typed while the coach was thinking: their message wins.
     if (await read($, turnActive)) return
-    if (/^\s*ALL DONE\s*$/.test(text)) {
-      await update($, draft, (x): Draft => ({ ...x, message: `Autopilot: all done after ${autoRounds} round(s) ✅` }))
+    // The stop words count even when the coach adds lines after them (such as "Needs your call:").
+    if (/^\s*ALL DONE\b/.test(text)) {
+      const rest = text.replace(/^\s*ALL DONE\b[\s.:-]*/, '').trim()
+      await update($, draft, (x): Draft => ({ ...x, message: `Autopilot: all done after ${autoRounds} round(s) ✅${rest ? `\n${rest}` : ''}` }))
       $.ui.toast('Autopilot: the goal looks done. Review the work when you are back.')
       await update($, autoState, x => ({ ...x, rounds: AUTO_MAX_ROUNDS }))
       return
     }
     // The coach's own judgement, or a message it already sent: no follow-up this time.
-    if (/^\s*NO FOLLOW-?UP\s*$/i.test(text) || st.recent.some(r => normAuto(r) === normAuto(text))) {
+    if (/^\s*NO FOLLOW-?UP\b/i.test(text) || st.recent.some(r => normAuto(r) === normAuto(text))) {
       await update($, draft, (x): Draft => ({ ...x, message: 'Autopilot: no follow-up needed right now.' }))
       return
     }

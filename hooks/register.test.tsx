@@ -1346,3 +1346,21 @@ test('a paused title, NO FOLLOW-UP, and a repeated message each stop the follow-
   await settle()
   expect(sent.length).toBe(1)
 })
+
+test('stop words with lines after them are never sent as a message', async ($, on) => {
+  const sent: string[] = []
+  let reply = 'ALL DONE\n\nNeeds your call:\n- Restart Claude.'
+  autoSetup(on, sent, () => reply)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'ship it' } as never)
+  sent.length = 0
+  await $.turn.complete({ reason: 'answer', answer: 'Shipped and verified.' } as never)
+  await settle()
+  expect(sent.length).toBe(0)
+  await $.prompt.submit({ text: 'next thing' } as never)
+  sent.length = 0
+  reply = 'NO FOLLOW-UP (waiting on lanes)'
+  await $.turn.complete({ reason: 'answer', answer: 'Started it.' } as never)
+  await settle()
+  expect(sent.length).toBe(0)
+})

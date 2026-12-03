@@ -1287,23 +1287,6 @@ export const register: Register = on => {
             {stat('AGENTS', `${live.rows.length} active · ${live.workflows} workflow${live.workflows === 1 ? '' : 's'}`)}
             {stat('KNOWLEDGE', !s.kbOn ? 'off' : (k.info?.name ?? 'on').slice(0, 18))}
           </Box>
-          {section('sec-agents', `Agents working (${live.rows.length})`, s.secAgents, { secAgents: !s.secAgents })}
-          {s.secAgents && (
-            <Box key="agents" flexDirection="column">
-              {live.rows.length === 0 && (
-                <Text size="footnote" color="subtle">No agent is working right now.</Text>
-              )}
-              {live.rows.slice(0, 20).map((a, i) => (
-                <Text key={`ag-${i}`} size="footnote">
-                  {a.isWorkflow ? '⚙ ' : '• '}
-                  {a.name} <Text color="subtle">({a.isWorkflow ? `workflow · ${a.type}` : a.type})</Text>
-                </Text>
-              ))}
-              {live.rows.length > 20 && (
-                <Text size="footnote" color="subtle">and {live.rows.length - 20} more</Text>
-              )}
-            </Box>
-          )}
           {insights}
         </Box>
 
@@ -1482,6 +1465,25 @@ export const register: Register = on => {
                   {d.original}
                 </Text>
               </Box>
+            )}
+          </Box>
+        )}
+
+        {/* ── Agents at work: its own line, just above Settings ── */}
+        {section('sec-agents', `Agents working (${live.rows.length})`, s.secAgents, { secAgents: !s.secAgents })}
+        {s.secAgents && (
+          <Box key="agents" flexDirection="column">
+            {live.rows.length === 0 && (
+              <Text size="footnote" color="subtle">No agent is working right now.</Text>
+            )}
+            {live.rows.slice(0, 20).map((a, i) => (
+              <Text key={`ag-${i}`} size="footnote">
+                {a.isWorkflow ? '⚙ ' : '• '}
+                {a.name} <Text color="subtle">({a.isWorkflow ? `workflow · ${a.type}` : a.type})</Text>
+              </Text>
+            ))}
+            {live.rows.length > 20 && (
+              <Text size="footnote" color="subtle">and {live.rows.length - 20} more</Text>
             )}
           </Box>
         )}

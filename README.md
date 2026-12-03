@@ -42,7 +42,7 @@ Type in the panel's box, then pick one:
 
 ## Agents at work
 
-The header shows **AGENTS**: how many agents are working right now and how many workflows they belong to. Press **Agents working** under it to see their names. Subagents and teammates come from Claude Code's own list; a workflow's agents are counted from the moment they start until their turn ends. The count refreshes every 15 seconds and whenever a turn starts or ends.
+The header shows **AGENTS**: how many agents are working right now and how many workflows they belong to. Press **Agents working**, just above Settings, to see their names. Subagents and teammates come from Claude Code's own list; a workflow's agents are counted from the moment they start until their turn ends. The count refreshes every 15 seconds and whenever a turn starts or ends.
 
 ## Settings
 

@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import { AUDIT, AUTO, AUTO_MAX_ROUNDS, auditBlocks, autoShouldRun, withModeLines } from './register'
 
 // The three Settings sections start closed; most tests work the controls inside them.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -988,7 +989,7 @@ test('Settings has three sections, all closed at first; each opens on its own an
     return { value: undefined }
   })
   const dropdowns = ['sel-model', 'sel-effort', 'sel-kb', 'sel-quiet']
-  const checks = ['chk-chat', 'chk-playbook', 'chk-autoclose', 'chk-decide', 'chk-list', 'chk-parallel']
+  const checks = ['chk-chat', 'chk-playbook', 'chk-autoclose', 'chk-decide', 'chk-list', 'chk-parallel', 'chk-audit', 'chk-auto']
   const projects = ['sel-project', 'kb-find', 'kb-add']
   let ui = await $.ui.mount(PANE_AT(70))
   for (const k of ['sec-options', 'sec-checks', 'sec-projects']) expect((await ui.find({ key: k }))?.text).toMatch(/▸/)
@@ -1139,4 +1140,130 @@ test('answer, propose & decide: on by default, the buttons see the agent\'s last
   ui = await $.ui.mount(PANE_AT(70))
   expect(await ui.find({ type: 'Text', text: /Nothing to improve/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('audit guard: refuses file changes, lets reads through', () => {
+  for (const t of ['Write', 'Edit', 'NotebookEdit']) expect(auditBlocks(t, {})).toBeDefined()
+  for (const c of ['rm -rf x', 'mv a b', 'echo hi > f.txt', 'sed -i s/a/b/ f', 'git commit -m x', 'npm install', 'ls && touch y', 'cat a >> b'])
+    expect(auditBlocks('Bash', { command: c })).toBeDefined()
+  for (const c of ['ls -la', 'grep -rn foo .', 'cat a.csv | head', 'git status', 'git log --oneline', 'git diff', 'npm test', 'node x.js 2>&1', 'find . -name x > /dev/null'])
+    expect(auditBlocks('Bash', { command: c })).toBeUndefined()
+  for (const t of ['Read', 'Grep', 'Glob']) expect(auditBlocks(t, {})).toBeUndefined()
+})
+
+test('mode lines: off adds nothing, on adds each once', () => {
+  expect(withModeLines({ auditMode: false, autoMode: false }, 'x')).toBe('x')
+  const both = withModeLines({ auditMode: true, autoMode: true }, 'x')
+  expect(both).toBe(`x\n\n${AUDIT}\n\n${AUTO}`)
+  expect(withModeLines({ auditMode: true, autoMode: true }, both)).toBe(both)
+})
+
+test('audit mode on: Write is refused end to end, persisted setting survives a new session, off passes', async ($, on) => {
+  let stored: Record<string, unknown> | undefined = { auditMode: true, autoMode: true }
+  on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: stored } : { value: undefined }))
+  on('store.set', (_, e) => {
+    const x = e as { key?: string; value?: Record<string, unknown> }
+    if (x.key === 'settings') stored = x.value
+    return { value: undefined }
+  })
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  on('tool.call', () => ({ result: 'ok' }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const typed = (await $.prompt.submit({ text: 'review the app' } as never)).text
+  expect(typed).toContain('Audit mode is on')
+  expect(typed).toContain('Automode is on')
+  expect((await $.prompt.submit({ text: 'tick', origin: { kind: 'scheduled-trigger' } } as never)).text).toBe('tick')
+  const w = await $.tool.call({ tool: 'Write', input: { file_path: '/a', content: 'x' } } as never)
+  expect((w as { deny?: string }).deny).toMatch(/Audit mode is on/)
+  const b = await $.tool.call({ tool: 'Bash', command: 'rm -rf build' } as never)
+  expect((b as { deny?: string }).deny).toMatch(/shell command/)
+  const r = await $.tool.call({ tool: 'Read', input: { file_path: '/a' } } as never)
+  expect((r as { deny?: string }).deny).toBeUndefined()
+  // Toggle audit off from the panel: Write passes again and the change is stored.
+  await openSections($)
+  const ui = await $.ui.mount(PANE_AT(70))
+  expect(await ui.find({ type: 'Text', text: /without modifying files/ })).toBeDefined()
+  await ui.press({ key: 'chk-audit-btn' })
+  for (let i = 0; i < 60; i++) await Promise.resolve()
+  await ui.unmount()
+  expect(stored?.auditMode).toBe(false)
+  expect(stored?.autoMode).toBe(true)
+  const w2 = await $.tool.call({ tool: 'Write', input: { file_path: '/a', content: 'x' } } as never)
+  expect((w2 as { deny?: string }).deny).toBeUndefined()
+})
+
+test('autopilot runs only for the main session, on a real answer, while a mode is on, not done, under the cap', () => {
+  const base = { autoMode: true, auditMode: false, isMain: true, reason: 'answer', answer: 'did X. Should I do Y?', done: false, rounds: 0, busy: false }
+  expect(autoShouldRun(base)).toBe(true)
+  expect(autoShouldRun({ ...base, autoMode: false, auditMode: true })).toBe(true)
+  expect(autoShouldRun({ ...base, autoMode: false })).toBe(false)
+  expect(autoShouldRun({ ...base, isMain: false })).toBe(false)
+  expect(autoShouldRun({ ...base, reason: 'interrupt' })).toBe(false)
+  expect(autoShouldRun({ ...base, answer: '  ' })).toBe(false)
+  expect(autoShouldRun({ ...base, done: true })).toBe(false)
+  expect(autoShouldRun({ ...base, rounds: AUTO_MAX_ROUNDS })).toBe(false)
+  expect(autoShouldRun({ ...base, busy: true })).toBe(false)
+})
+
+test('autopilot: after Claude answers, the mod sends the next message itself; ALL DONE stops it', async ($, on) => {
+  const sent: string[] = []
+  let reply = 'Decision: use option B (smaller). Now add the tests.'
+  on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: { autoMode: true } } : { value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('model.complete', () => ({ value: { isAnswered: true, text: reply } }) as never)
+  on('clock.every', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('turn.complete', () => ({ text: '' }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'build the login page' } as never)
+  sent.length = 0
+  await $.turn.complete({ reason: 'answer', answer: 'Built it. Option A or B?' } as never)
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+  expect(sent.length).toBe(1)
+  expect(sent[0]).toMatch(/^\[Sent automatically by Senior Prompt Engineer \(Automode\), round 1\//)
+  expect(sent[0]).toContain('Decision: use option B')
+  reply = 'ALL DONE'
+  await $.turn.complete({ reason: 'answer', answer: 'Tests added and passing.' } as never)
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+  expect(sent.length).toBe(1)
+  await $.turn.complete({ reason: 'answer', answer: 'anything' } as never)
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+  expect(sent.length).toBe(1) // stays stopped until the person types again
+})
+
+test('a done title stops autopilot', async ($, on) => {
+  const sent: string[] = []
+  on('store.get', (_, e) => ((e as { key?: string }).key === 'settings' ? { value: { autoMode: true } } : { value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('model.complete', () => ({ value: { isAnswered: true, text: 'next step' } }) as never)
+  on('turn.complete', () => ({ text: '' }))
+  on('tool.call', () => ({ result: 'ok' }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'do the thing' } as never)
+  await $.tool.call({ tool: 'mcp__ccd_session_mgmt__set_session_title', title: '\u2705 done thing' } as never)
+  sent.length = 0
+  await $.turn.complete({ reason: 'answer', answer: 'Finished.' } as never)
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+  expect(sent.length).toBe(0)
 })

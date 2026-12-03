@@ -23,6 +23,8 @@ const DEFAULT_SETTINGS: Settings = {
   kbProject: 'auto',
   listRequests: false,
   parallel: false,
+  auditMode: false,
+  autoMode: false,
   decide: true,
   secOptions: false,
   secChecks: false,
@@ -751,6 +753,7 @@ async function send($: Api, text: string, isNewGoal: boolean) {
     const s = (await read($, settings)) as Settings
     if (s.parallel && !text.includes(PARALLEL)) text = `${text}\n\n${PARALLEL}`
     if (s.listRequests && !text.includes(LIST_REQUESTS)) text = `${text}\n\n${LIST_REQUESTS}`
+    text = withModeLines(s, text)
   } catch {}
   const r = await $.prompt.submit({ text, asUser: true })
   if (r.drop !== undefined) {
@@ -1018,6 +1021,87 @@ export function shouldSelfCheck(x: {
 // ends with a firm status of everything asked in the session.
 // One line, visible in the message: split independent work, and give each worker its own files.
 const PARALLEL = '(Where parts of this are independent, do them in parallel: subagents, more than one workflow, or separate sessions, whichever fits. Give each one its own files and resources so no two touch the same thing, and do anything shared one at a time. Before starting, say who owns what. If the work is small or its parts depend on each other, do it in one go and say so.)'
+// "Project Audit & Security Review": a read-only pass. The line asks for it; the tool.call guard
+// below enforces it (file-writing tools and changing shell commands are refused while it is on).
+export const AUDIT = '(Audit mode is on: read-only. Inspect this project for security vulnerabilities, bugs, architectural weaknesses, wasted money (unneeded API calls, redundant or costly operations), broken or unused references, missing dependencies, duplicated logic, and whether its CSV, Markdown, config files, skills and docs match the real implementation. Do not create, edit, move, rename or delete any file. Report each finding as: 1. issue, 2. severity, 3. file or component, 4. impact, 5. recommended fix, 6. estimated cost or performance effect when it applies.)'
+// "Automode": keep going to a verified finish; the safety limits stay as they are.
+export const AUTO = '(Automode is on: work on your own until this is genuinely complete. Decide the next step from my request and the project\'s docs, CSV files, instructions and skills; do not stop to ask about minor choices, follow the documented conventions. Implement, test, debug and re-run until it passes. Keep a running list of done, pending, blocked and open decisions. Never bypass security, authentication or permissions, never expose secrets, and do nothing irreversible, financial or production-affecting without the required approval: pause only that step, note the blocker, and continue with independent work. End with one final report of what was done, how it was verified, and what is left.)'
+// ── Autopilot: with Automode or Audit mode on, the mod itself answers each finished turn ──
+// The person types the goal once. Each time Claude ends a turn, the coach reads the goal and
+// Claude's last answer and sends the next message on the person's behalf: answering Claude's
+// questions, deciding, pushing on what is unfinished, or proposing the next idea. It stops on
+// "ALL DONE", when the person types or interrupts, when the session is marked done, or at the cap.
+export const AUTO_MAX_ROUNDS = 25
+const AUTO_TAG = '[Sent automatically by Senior Prompt Engineer'
+export const AUTOPILOT = `You are driving this coding session on the user's behalf while they are away. The executor just finished a round. Read the user's ORIGINAL GOAL and the executor's LAST ANSWER, and write the single next message to the executor, as the user would.
+- If the executor asked questions or offered options: answer and decide them yourself (see BEYOND REWRITING).
+- If anything from the goal is unfinished, unverified or blocked by something the executor can resolve: tell it exactly what to do next.
+- If the goal is done and verified but something clearly useful and in scope is left (a test, a check, a gap, an improvement directly serving the goal): propose it as the next instruction. Do not widen the scope for its own sake.
+- If what remains is only the user's (money, credentials, deleting data, production releases, irreversible steps, personal preferences): tell the executor to prepare everything else, list those under "Needs your call:", and stop. Then output ALL DONE on the next round.
+- If everything is truly done and verified and nothing useful is left: output exactly ALL DONE
+Output ONLY the message text (or ALL DONE). Keep it short and concrete.`
+export const AUTOPILOT_AUDIT = `MODE: AUDIT (read-only). The executor must not change any file. Your next message steers the audit: name the parts of the project not yet inspected (security, bugs, architecture, wasted API calls or money, CSV/Markdown/config/skills consistency with the code, broken or unused references, missing dependencies, duplicated logic), and ask for findings in the format: issue, severity, file or component, impact, recommended fix, cost or performance effect. When every area is covered and a consolidated prioritized report has been given, output ALL DONE.`
+let autoRounds = 0
+let autoBusy = false
+let autoFails = 0
+export function autoShouldRun(x: { autoMode: boolean; auditMode: boolean; isMain: boolean; reason: string; answer: string; done: boolean; rounds: number; busy: boolean }): boolean {
+  return (x.autoMode || x.auditMode) && x.isMain && x.reason === 'answer' && !!x.answer.trim() && !x.done && x.rounds < AUTO_MAX_ROUNDS && !x.busy
+}
+async function autopilot($: Api, answer: string) {
+  autoBusy = true
+  try {
+    const s = (await read($, settings)) as Settings
+    const d = await read($, draft)
+    const goal = d.goal || '(no goal recorded: infer it from the answer)'
+    const mode = s.auditMode ? `\n\n${AUTOPILOT_AUDIT}` : ''
+    $.ui.status(`Autopilot: thinking (round ${autoRounds + 1}/${AUTO_MAX_ROUNDS})…`)
+    const text = await ask($, `${AUTOPILOT}${mode}\n\nORIGINAL GOAL:\n${goal}\n\nEXECUTOR'S LAST ANSWER:\n${answer.slice(-20000)}`, COACH, `${goal}\n${answer.slice(-3000)}`, ADVISOR)
+    $.ui.status(undefined)
+    if (!text) {
+      autoFails++
+      await update($, draft, (x): Draft => ({ ...x, message: `Autopilot could not draft the next step (${lastError}).${autoFails >= 2 ? ' Stopped.' : ''}` }))
+      if (autoFails >= 2) $.ui.toast('Autopilot stopped: the coach failed twice. Type a message to restart it.')
+      return
+    }
+    autoFails = 0
+    // The person typed while the coach was thinking: their message wins.
+    if (await read($, turnActive)) return
+    if (/^\s*ALL DONE\s*$/.test(text)) {
+      await update($, draft, (x): Draft => ({ ...x, message: `Autopilot: all done after ${autoRounds} round(s) ✅` }))
+      $.ui.toast('Autopilot: the goal looks done. Review the work when you are back.')
+      autoRounds = AUTO_MAX_ROUNDS
+      return
+    }
+    autoRounds++
+    await update($, draft, (x): Draft => ({ ...x, message: `Autopilot round ${autoRounds}/${AUTO_MAX_ROUNDS} sent.` }))
+    const label = s.auditMode ? (s.autoMode ? 'Audit + Automode' : 'Audit mode') : 'Automode'
+    await $.prompt.submit({ text: `${AUTO_TAG} (${label}), round ${autoRounds}/${AUTO_MAX_ROUNDS}, not typed by the user]\n${withModeLines(s, text)}` })
+    if (autoRounds >= AUTO_MAX_ROUNDS) $.ui.toast(`Autopilot reached ${AUTO_MAX_ROUNDS} rounds and will stop after this one.`)
+  } catch {
+    $.ui.status(undefined)
+  } finally {
+    autoBusy = false
+  }
+}
+
+export function withModeLines(s: Pick<Settings, 'auditMode' | 'autoMode'>, text: string): string {
+  if (s.auditMode && !text.includes(AUDIT)) text = `${text}\n\n${AUDIT}`
+  if (s.autoMode && !text.includes(AUTO)) text = `${text}\n\n${AUTO}`
+  return text
+}
+// Shell commands that change files, history or packages. Audit mode refuses them; reading,
+// listing, grepping, git status/log/diff and test runs pass.
+const MUTATING_SHELL = /(^|[;&|(`]\s*|\$\(\s*)(sudo\s+)?(rm|rmdir|mv|cp|touch|mkdir|ln|chmod|chown|truncate|dd|tee|install|unlink|shred|patch)\b|\bsed\s+(-[a-zA-Z]*i|--in-place)|\bperl\s+-[a-zA-Z]*i|(^|[^0-9&<>])>>?\s*(?!&|\/dev\/null)[^\s|&;]|\bgit\s+(add|commit|push|reset|checkout|switch|restore|rm|mv|clean|stash|rebase|merge|cherry-pick|revert|apply|tag|branch\s+-[dDmM])\b|\b(npm|pnpm|yarn|bun)\s+(i|install|add|remove|uninstall|update|upgrade|publish|link)\b|\bpip3?\s+(install|uninstall)\b|\bbrew\s+(install|uninstall|upgrade)\b|\bwrangler\s+(deploy|publish|delete|secret\s+put)\b|\bvercel\s+(deploy|--prod|rm)\b|\bpython3?\s+-c\b.*\b(open\s*\(.*['"][wa]|remove|unlink|rename|rmtree)/
+export function auditBlocks(tool: string, input: unknown): string | undefined {
+  const t = tool
+  if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(t)) return `${t} changes files`
+  if (/^mcp__claude-artifacts__(publish|edit_version|delete)/.test(t)) return `${t} publishes or changes content`
+  if (t === 'Bash') {
+    const cmd = String((input as { command?: unknown } | undefined)?.command ?? '')
+    if (MUTATING_SHELL.test(cmd)) return 'that shell command can change files'
+  }
+  return undefined
+}
 const LIST_REQUESTS = '(After your answer, list every request I have made in this session with its status: done, in progress, pending or blocked. Use a list or a table, whichever reads better.)'
 
 // Text framed as a tag or a bracketed notice is an automation's, never a person's typing.
@@ -1080,11 +1164,34 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Audit mode is read-only for real: the guard refuses file-changing tools for the main
+  // session and its subagents alike. Off, it passes everything untouched.
+  on('tool.call', async ($, e, next) => {
+    let why: string | undefined
+    try {
+      const s = (await read($, settings)) as Settings
+      // Tool input fields sit flat on the event (e.command for Bash).
+      const ev = e as unknown as { tool: string; input?: unknown }
+      if (s.auditMode) why = auditBlocks(ev.tool, ev.input ?? ev)
+    } catch {}
+    if (why) {
+      try {
+        const now = new Date(await $.clock.now()).toISOString()
+        const log = ((await $.store.get('auditLog')) as string[] | undefined) ?? []
+        await $.store.set('auditLog', [...log, `${now} refused ${String((e as unknown as { tool: string }).tool)}: ${why}`].slice(-200))
+      } catch {}
+      return { deny: `Senior Prompt Engineer: Audit mode is on (read-only), so this was refused: ${why}. Report the change as a recommendation instead. The person can turn Audit mode off in the panel's Settings > Checkboxes.` }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   // A title starting with the done mark means the session is done; any other title means it is not.
   on('tool.call', { tool: 'mcp__ccd_session_mgmt__set_session_title' }, async ($, e, next) => {
     const r = await next(e)
     try {
-      const title = String((e.input as { title?: unknown } | undefined)?.title ?? '')
+      // Tool input fields sit flat on the event; older engines nested them under input.
+      const ev = e as unknown as { title?: unknown; input?: { title?: unknown } }
+      const title = String(ev.title ?? ev.input?.title ?? '')
       await update($, selfCheck, x => ({ ...x, done: /^\s*\u2705/.test(title) }))
     } catch {}
     return r
@@ -1142,6 +1249,13 @@ export const register: Register = on => {
       if (s.listRequests && typed && !e.isMeta && !e.command && text.trim() && !looksAutomated(e.text) && !text.includes(LIST_REQUESTS)) {
         text = `${text}\n\n${LIST_REQUESTS}`
       }
+      if (typed && !e.isMeta && !e.command && text.trim() && !looksAutomated(e.text)) {
+        text = withModeLines(s, text)
+        // A person's message is the goal autopilot works toward, and restarts its count.
+        autoRounds = 0
+        autoFails = 0
+        if (s.autoMode || s.auditMode) await update($, draft, (x): Draft => ({ ...x, goal: e.text }))
+      }
     } catch {
       text = e.text
     }
@@ -1178,6 +1292,14 @@ export const register: Register = on => {
     if (!e.agentId && e.reason === 'answer' && e.answer.trim()) {
       await update($, draft, (x): Draft => ({ ...x, lastAnswer: e.answer.slice(-20000) }))
     }
+    try {
+      const s = (await read($, settings)) as Settings
+      const sc = await read($, selfCheck)
+      const answer = e.reason === 'answer' ? e.answer : ''
+      if (autoShouldRun({ autoMode: s.autoMode, auditMode: s.auditMode, isMain: !e.agentId, reason: e.reason, answer, done: sc.done, rounds: autoRounds, busy: autoBusy || autoFails >= 2 })) {
+        void autopilot($, answer)
+      }
+    } catch {}
     return out
   })
 
@@ -1295,6 +1417,25 @@ export const register: Register = on => {
         <Text bold color={isOn ? 'claude' : 'subtle'}>{isOn ? '■' : '□'}</Text>
         <Text> {text}</Text>
       </Button>
+    )
+    // The two mode switches: a checkbox, its description, and a toast saying what changed.
+    const modeCheck = (key: string, isOn: boolean, text: string, help: string, field: 'auditMode' | 'autoMode') => (
+      <Box key={key} flexDirection="column">
+        <Button key={`${key}-btn`} variant="secondary" onPress={() => {
+          void saveSettings($, { [field]: !isOn } as Partial<Settings>).then(async () => {
+            $.ui.toast(`${text.replace(/^Enable /, '')}: ${isOn ? 'off' : field === 'auditMode' ? 'on (read-only, runs on its own)' : 'on (runs on its own until done)'}`)
+            // Turned on while Claude is idle with an answer on screen: start driving now.
+            autoRounds = 0
+            autoFails = 0
+            const d = await read($, draft)
+            if (!isOn && d.lastAnswer && !(await read($, turnActive)) && !autoBusy) void autopilot($, d.lastAnswer)
+          })
+        }}>
+          <Text bold color={isOn ? 'claude' : 'subtle'}>{isOn ? '■' : '□'}</Text>
+          <Text> {text}</Text>
+        </Button>
+        <Text key={`${key}-help`} color="subtle">{help}</Text>
+      </Box>
     )
     // A Settings section's header: closed until pressed, and it stays as the person left it.
     const section = (key: string, title: string, isOpen: boolean, patch: Partial<Settings>) => (
@@ -1584,6 +1725,8 @@ export const register: Register = on => {
             {check('chk-decide', s.decide, 'Let the buttons answer, propose & decide', { decide: !s.decide })}
           {check('chk-list', s.listRequests, 'Ask Claude to list my requests & status', { listRequests: !s.listRequests })}
             {check('chk-parallel', s.parallel, 'Ask Claude to work in parallel, no collisions', { parallel: !s.parallel })}
+            {modeCheck('chk-audit', s.auditMode, 'Enable Project Audit & Security Review', 'Allow Claude to inspect project files, evaluate security, identify inefficiencies, and recommend improvements without modifying files. Runs on its own, area by area, until the full report is done.', 'auditMode')}
+            {modeCheck('chk-auto', s.autoMode, 'Enable Automode', 'Allow Claude to independently execute multi-step tasks, make documented decisions, test results, and continue until completion without continuous user supervision. When Claude finishes a turn, the panel answers its questions and sends the next step for you (up to 25 rounds); type anything to take over.', 'autoMode')}
             </Box>
           )}
           {section('sec-projects', 'Projects', s.secProjects, { secProjects: !s.secProjects })}

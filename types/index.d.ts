@@ -13,6 +13,10 @@ export type Settings = {
   listRequests: boolean
   // Add a line to what the person sends asking for independent work to be split across agents, each owning its own files.
   parallel: boolean
+  // Project Audit & Security Review: adds the audit line, and refuses file-changing tools (read-only).
+  auditMode: boolean
+  // Automode: adds a line asking Claude to keep going to a verified finish within the safety limits.
+  autoMode: boolean
   // The improve buttons also answer the agent's questions, ask for proposals and decide, not only rewrite.
   decide: boolean
   // Which of the three Settings sections are open; all start closed.
